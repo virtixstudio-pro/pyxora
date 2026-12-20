@@ -1,0 +1,34 @@
+S 2
+................
+................
+..rrrrrrrrrrrr..
+..rrrrrrrrrrrr..
+..rrrrrrrrrrrr..
+..rrrwrrrrwrrr..
+..rrrkrrrrkrrr..
+..rrrrrrrrrrrr..
+..rrrrrrrrrrrr..
+..rrrrrrrrrrrr..
+..rrrkkkkkkrrr..
+..rrrrrrrrrrrr..
+..rrrrrrrrrrrr..
+..rrrrrrrrrrrr..
+................
+................
+xxxxxxxkxxxxxxxk
+xxxxxxxkxxxxxxxk
+xxxxxxxkxxxxxxxk
+xxxxxxxkxxxxxxxk
+xxxxxxxkxxxxxxxk
+xxxxxxxkxxxxxxxk
+xxxxxxxkxxxxxxxk
+kkkkkkkkkkkkkkkk
+xxxkxxxxxxxkxxxx
+xxxkxxxxxxxkxxxx
+xxxkxxxxxxxkxxxx
+xxxkxxxxxxxkxxxx
+xxxkxxxxxxxkxxxx
+xxxkxxxxxxxkxxxx
+xxxkxxxxxxxkxxxx
+kkkkkkkkkkkkkkkk
+O 0
