@@ -5,9 +5,10 @@ int main() {
   float vie = 70, vitesse = 260;
   return g.run([&](Pyxora& g) {
     g.clear(theme().fond);
-    panel(g, 150, 70, 340, 330, "Proprietes");
-    slider(g, "Vie", vie, 0, 100, 180, 140);
-    slider(g, "Vitesse", vitesse, 0, 500, 180, 220);
-    if (button(g, "Fermer", 270, 320, 100, 48)) g.quit();
+    panel(g, 140, 30, 360, 420, "Proprietes");
+    slider(g, "Vie", vie, 0, 100, 170, 100);
+    slider(g, "Vitesse", vitesse, 0, 500, 170, 180);
+    toggle(g, "Curseur volume", g.volumeCursor(), 170, 270);
+    if (button(g, "Fermer", 270, 360, 100, 48)) g.quit();
   });
 }

@@ -170,7 +170,7 @@ inline Canvas sprite(std::initializer_list<const char*> rows) {
 }
 
 // ---------------------------------------------------------------- entrées
-enum class Key { Left, Right, Up, Down, Space, Escape, W, A, S, D, Count };
+enum class Key { Left, Right, Up, Down, Space, Escape, W, A, S, D, VolUp, VolDown, Count };
 
 struct Input {
   static constexpr int N = int(Key::Count);
@@ -178,6 +178,7 @@ struct Input {
   bool mouse[3] = {}, mousePrev[3] = {};
   int mx = 0, my = 0;
   bool quit = false;
+  bool volCursor = true;  // curseur pilote par les boutons volume (Android)
 
   bool down(Key k) const { return cur[int(k)]; }
   bool pressed(Key k) const { return cur[int(k)] && !prev[int(k)]; }
@@ -275,6 +276,7 @@ class Pyxora : public Game {
   float dt() const { return dt_; }
   float time() const { return t_; }
   void quit() { if (in_) in_->quit = true; }
+  bool& volumeCursor() { return in_->volCursor; }  // active/desactive le curseur volume
 
   // clavier / souris
   bool key(Key k) const { return in_->down(k); }          // maintenue
