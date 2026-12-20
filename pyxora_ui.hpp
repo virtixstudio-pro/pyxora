@@ -25,7 +25,8 @@ inline void roundRect(Pyxora& g, float x, float y, float w, float h, float r, Co
 struct Focus {
   float t = -1;
   int index = 0, count = 0, id = 0;
-  bool shown = false, reglage = false, valide = false;
+  bool shown = true, reglage = false, valide = false;
+  bool actif = true, revelation = false;
   int dir = 0;
   float hu = 0, hd = 0;
   bool fu = false, fd = false;
@@ -53,12 +54,25 @@ inline void focusFrame(Pyxora& g) {
   f.id = 0;
   f.valide = false;
   f.dir = 0;
-  if (!g.volumeCursor()) { f.shown = f.reglage = false; f.hu = f.hd = 0; f.fu = f.fd = false; return; }
+  if (!g.volumeCursor()) {
+    f.shown = f.reglage = f.revelation = false;
+    f.actif = false;
+    f.hu = f.hd = 0;
+    f.fu = f.fd = false;
+    return;
+  }
+  if (!f.actif) { f.actif = true; f.shown = true; f.reglage = false; }
+  if (g.pressed(Key::VolUp) || g.pressed(Key::VolDown)) {
+    if (!f.shown) f.revelation = true;
+    f.shown = true;
+  }
   int u = pression(g, Key::VolUp, f.hu, f.fu), d = pression(g, Key::VolDown, f.hd, f.fd);
-  if (g.click()) { f.shown = f.reglage = false; return; }
-  bool etait = f.shown;
-  if (u || d) f.shown = true;
-  if (!etait || f.count == 0) return;  // 1er appui : on affiche seulement le curseur
+  if (g.click()) { f.shown = f.reglage = f.revelation = false; return; }
+  if (u || d) {
+    if (f.revelation) { f.revelation = false; return; }  // 1er appui : affiche seulement le curseur
+    f.shown = true;
+  }
+  if (f.count == 0) return;
   if (f.index >= f.count) f.index = 0;
   if (f.reglage) {
     if (u == 1) f.dir = 1;
@@ -80,8 +94,18 @@ inline bool enFocus(Pyxora& g) {
 }
 
 inline void fleche(Pyxora& g, float x, float y) {  // pointeur de souris
-  for (int i = 0; i <= 14; ++i) g.line(x + 1, y + 1, x + i + 1, y + 22 - i * 8 / 14 + 1, rgb(0, 0, 0));
-  for (int i = 0; i <= 14; ++i) g.line(x, y, x + i, y + 22 - i * 8 / 14, colors::white);
+  static const char* art[] = {
+      "k.........", "kk........", "kwk.......", "kwwk......",
+      "kwwwk.....", "kwwwwk....", "kwwwwwk...", "kwwwwwwk..",
+      "kwwwwwwwk.", "kwwwwwwwwk", "kwwwwwkkkk", "kwwkwwk...",
+      "kwk.kwwk..", "kk..kwwk..", "k....kwwk.", ".....kwwk.",
+      "......kk..",
+  };
+  for (int j = 0; j < 17; ++j)
+    for (int i = 0; art[j][i]; ++i) {
+      if (art[j][i] == 'k') g.rect(x + i, y + j, 1, 1, colors::black);
+      else if (art[j][i] == 'w') g.rect(x + i, y + j, 1, 1, colors::white);
+    }
 }
 
 inline void cadre(Pyxora& g, float x, float y, float w, float h, float r) {
