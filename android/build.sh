@@ -5,7 +5,8 @@ AJ=${ANDROID_JAR:-$(find ~ -name android.jar 2>/dev/null | head -1)}
 JH=$PREFIX/include
 clang++ -std=c++17 -O2 -fPIC -shared -I.. -idirafter $JH -idirafter $JH/linux -Dmain=pyxora_main platform_android.cpp ${GAME:-../demo.cpp} -o $OUT/lib/arm64-v8a/libpyxora.so
 cp $PREFIX/lib/libc++_shared.so $OUT/lib/arm64-v8a/
-aapt2 link -o $OUT/base.apk -I "$AJ" --manifest AndroidManifest.xml --min-sdk-version 24 --target-sdk-version 33
+AA=""; [ -d ../assets ] && AA="-A ../assets"
+aapt2 link -o $OUT/base.apk -I "$AJ" --manifest AndroidManifest.xml --min-sdk-version 24 --target-sdk-version 33 $AA
 javac --release 8 -cp "$AJ" -d $OUT/cls PyxoraActivity.java
 d8 --lib "$AJ" --output $OUT $OUT/cls/com/virtix/pyxora/*.class
 (cd $OUT && zip -q -r base.apk classes.dex lib)

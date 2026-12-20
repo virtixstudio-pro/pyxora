@@ -8,13 +8,33 @@ endif()
 
 find_package(X11 REQUIRED)
 
-add_executable(demo demo.cpp platform_x11.cpp)
-target_include_directories(demo PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${X11_INCLUDE_DIR})
-target_link_libraries(demo PRIVATE ${X11_LIBRARIES})
-target_compile_options(demo PRIVATE -Wall -Wextra)
+function(pyxora_app name source)
+  add_executable(${name} ${source} platform_x11.cpp)
+  target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${X11_INCLUDE_DIR})
+  target_link_libraries(${name} PRIVATE ${X11_LIBRARIES})
+  target_compile_options(${name} PRIVATE -Wall -Wextra)
+endfunction()
+
+pyxora_app(demo demo.cpp)
+pyxora_app(ui_demo ui_demo.cpp)
+pyxora_app(editor editor.cpp)
+pyxora_app(platformer examples/platformer.cpp)
+pyxora_app(shooter examples/shooter.cpp)
+pyxora_app(puzzle examples/puzzle.cpp)
+
+foreach(name platformer shooter puzzle)
+  add_custom_command(TARGET ${name} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:${name}>/assets)
+endforeach()
 
 enable_testing()
 add_executable(test_phase1 tests/test_phase1.cpp)
 target_include_directories(test_phase1 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(test_phase1 PRIVATE -Wall -Wextra)
 add_test(NAME phase1 COMMAND test_phase1)
+
+add_executable(test_phase2 tests/test_phase2.cpp)
+target_include_directories(test_phase2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(test_phase2 PRIVATE PYXORA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_options(test_phase2 PRIVATE -Wall -Wextra)
+add_test(NAME phase2 COMMAND test_phase2)

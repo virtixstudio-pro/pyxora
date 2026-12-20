@@ -64,6 +64,9 @@ struct X11Platform : Platform {
       case XK_a: case XK_A: return int(Key::A);
       case XK_s: case XK_S: return int(Key::S);
       case XK_d: case XK_D: return int(Key::D);
+      case XK_z: case XK_Z: return int(Key::Z);
+      case XK_x: case XK_X: return int(Key::X);
+      case XK_Return: case XK_KP_Enter: return int(Key::Enter);
       default: return -1;
     }
   }

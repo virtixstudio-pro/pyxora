@@ -1,33 +1,50 @@
 # Pyxora
 
-Moteur de jeu 2D en C++17, conçu pour être **simple à utiliser** et **portable**.
-Un seul en-tête (`pyxora.hpp`), aucune dépendance dans le cœur, une couche plateforme par système.
+Moteur de jeu 2D en C++17, conçu pour être simple à utiliser et portable.
+Un seul en-tête (`pyxora.hpp`), une couche plateforme par système.
 
-> **Statut : v0.2 (prototype fonctionnel).** Moteur et editeur visuel (Pyxora Studio) sur X11. Mobile natif, son et images PNG prevus.
+Statut : v0.3. Rendu logiciel 2D, images PNG, animations, tilemap, caméra, scènes, tactile, sons et sauvegarde. Plateformes X11 et Android.
 
-## Fonctionnalités actuelles
-- Rendu 2D logiciel (framebuffer ARGB) : rectangles, lignes, disques, sprites avec transparence, texte bitmap
+## Fonctionnalités
+- Rendu logiciel dans un framebuffer ARGB : rectangles, lignes, disques, sprites avec transparence, texte bitmap 5x7
 - Boucle de jeu à pas fixe (60 Hz), temps `dt` stable
-- Entrées clavier et souris (touche maintenue / touche pressée / clic)
-- Sprites définis en ASCII art, sans fichier image
-- Collisions rectangle / rectangle
-- Plateforme X11 (Linux, Termux:X11)
+- Images PNG chargées avec `stb_image`, feuilles de sprites et animations
+- Entités avec position, vitesse, taille, collision AABB et animation
+- Tilemap en grille avec collisions solides et défilement par caméra
+- Scènes nommées (menu, jeu) et changement de scène différé
+- Entrées unifiées clavier et tactile : `axisX()`, `axisY()`, `action()`, `actionPressed()`
+- Croix directionnelle et deux boutons virtuels dessinés à l'écran (`touchControls()`)
+- Particules, tweens, sons WAV ou tonalités générées, sauvegarde de valeurs entières
+- Plateformes X11 (Linux, Termux:X11) et Android (JNI, SurfaceView, AudioTrack)
 
-## Compilation
+## Compilation bureau
 Prérequis : compilateur C++17 et `libx11-dev`.
 
-    g++ -std=c++17 -O2 demo.cpp platform_x11.cpp -lX11 -o demo && ./demo
+    cmake -B build && cmake --build build
+    ctest --test-dir build --output-on-failure
 
-Ou avec CMake :
+Exécutables produits : `demo`, `ui_demo`, `editor`, `platformer`, `shooter`, `puzzle`.
+Les assets sont copiés à côté des exemples par CMake.
 
-    cmake -B build && cmake --build build && ./build/demo
+Compilation directe d'un exemple :
 
-### Termux (Android)
+    g++ -std=c++17 -O2 examples/platformer.cpp platform_x11.cpp -lX11 -o platformer
+    ./platformer
+
+### Termux (Android, affichage X11)
     pkg install -y clang x11-repo
     pkg install -y libx11 termux-x11-nightly
     clang++ -std=c++17 -O2 demo.cpp platform_x11.cpp -lX11 -o demo
     termux-x11 :0 &
     DISPLAY=:0 ./demo
+
+### APK Android
+Le script `android/build.sh` compile la bibliothèque native, l'activité Java, les assets et signe l'APK. Il faut `ANDROID_JAR` et `PREFIX` (Termux) :
+
+    cd android
+    GAME=../examples/platformer.cpp bash build.sh
+
+Sortie : `android/out/pyxora.apk`. Sans `GAME`, la démo `demo.cpp` est utilisée.
 
 ## Exemple minimal
 ```cpp
@@ -36,53 +53,52 @@ using namespace pyx;
 
 int main() {
   Pyxora g("Mon jeu", 640, 480);
-  float x = 100;
-  return g.run([&](Pyxora& g) {            // appelé 60 fois par seconde
-    if (g.key(Key::Right)) x += 200 * g.dt();
-    g.clear(colors::blue);
-    g.rect(x, 200, 32, 32, colors::yellow);
+  auto hero = g.entity("hero.png", 100, 300);
+  hero.animate(16, 16, 4, 10);
+  g.touchControls();
+  return g.run([&](Pyxora& g) {
+    hero.x += g.axisX() * 200 * g.dt();
+    g.clear(colors::night);
+    g.draw(hero);
   });
 }
 ```
-Un exemple complet (jeu d'attrape-pièces avec score) se trouve dans `demo.cpp`.
 
-## API
+Exemples complets :
+- `examples/platformer.cpp` : plateforme, tilemap, caméra, pièces, particules, son
+- `examples/shooter.cpp` : tir, ennemis, score, sauvegarde du meilleur score
+- `examples/puzzle.cpp` : taquin 3x3, feuille de sprites, tween, tactile
+
+## API principale
 | Domaine | Fonctions |
 |---|---|
-| Entrées | `key(Key)`, `pressed(Key)`, `mouseX()`, `mouseY()`, `click()` |
-| Dessin | `clear`, `rect`, `circle`, `line`, `text`, `image` |
-| Sprites | `sprite({"..rr..", ".rrrr."})` (r g b y o p c n m w k x, `.` = vide) |
-| Collisions | `Rect a{x,y,w,h}; a.hits(b)` |
+| Entrées | `key(Key)`, `pressed(Key)`, `axisX()`, `axisY()`, `action(i)`, `actionPressed(i)`, `mouseX()`, `mouseY()`, `click()` |
+| Contrôles tactiles | `touchControls(bool on = true)` |
+| Images et animation | `loadImage(path)`, `sheet(path, fw, fh)`, `entity(path, x, y)`, `entity.animate(...)`, `Entity::play(...)` |
+| Monde | `tilemap(path, tileSize, rows, legend, srcSize)`, `Tilemap::move(entity, dt)`, `g.cam.follow(...)`, `g.cam.clamp(...)` |
+| Scènes | `scene(nom, fonction)`, `go(nom)`, `sceneName()`, `run()` |
+| Dessin | `clear`, `rect`, `circle`, `line`, `text`, `image`, `draw(Entity&)`, `draw(Tilemap&)`, `draw(SpriteSheet, frame, x, y, scale)`, `draw(Particles&)` |
+| Audio | `loadSound(path)`, `makeTone(hz, duree, volume)`, `play(sound, volume)` |
+| Sauvegarde | `saveInt(cle, valeur)`, `loadInt(cle, defaut)` |
 | Divers | `dt()`, `time()`, `random(a, b)`, `quit()` (Échap quitte) |
 
 ## Architecture
-- `pyxora.hpp` : maths, canvas, sprites, texte, entrées, boucle, API `Pyxora`
+- `pyxora.hpp` : maths, canvas, PNG, sprites, entités, tilemap, caméra, particules, tweens, texte, entrées, boucle, API `Pyxora`
+- `pyxora_ui.hpp` : panneaux, boutons, curseurs et focus volume
 - `platform_x11.cpp` : fenêtre, entrées et affichage X11
-- Pour porter le moteur, on implémente `Platform` (`poll`, `present`, `time`, `create`) dans un nouveau fichier ; le reste ne change pas.
+- `android/` : activité Java, backend JNI, script de construction de l'APK
+- `examples/` : trois jeux d'exemple
+- `assets/` : images PNG et sons WAV
+- `third_party/` : `stb_image.h` (licence MIT, voir `THIRD_PARTY.md`)
+- `tests/` : tests sans fenêtre avec plateforme factice
 
-## Feuille de route
-1. Chargement d'images (PNG) et spritesheets / animations
-2. Audio
-3. Couche Android (NDK) et iOS, tactile
-4. Rendu GPU (OpenGL ES) pour les performances sur mobile
-5. Redimensionnement de fenêtre, plein écran, mise à l'échelle
-6. Tests automatisés et documentation complète
+## Limites connues
+- Police bitmap 5x7 intégrée, sans accents ni texte redimensionnable
+- Chargement audio limité au WAV PCM 8 ou 16 bits, mono ou stéréo
+- Tilemap à un seul calque, sans parallaxe ni tuiles animées
+- La caméra s'applique aux entités, tilemaps, feuilles de sprites et particules, pas aux primitives de dessin directes
+- Une seule sauvegarde `save.pyx` par application, contenant des entiers
+- L'APK Android n'a pas encore été validé sur un téléphone physique
 
 ## Licence
-À définir.
-
-## Pyxora Studio (éditeur visuel)
-Éditeur de sprites et de scène intégré, écrit avec Pyxora (`editor.cpp`).
-
-    clang++ -std=c++17 -O2 editor.cpp platform_x11.cpp -lX11 -o editor && ./editor
-
-- **SPRITES** : dessin pixel par pixel en 16x16, palette et gomme, aperçu, jusqu'à 12 sprites
-- **SCENE** : pose des sprites sur une grille 20x14, gomme (clic droit ou bouton)
-- **JOUER** : test immédiat, le sprite 1 est le joueur, les autres sont des murs solides
-- **SAUVER / CHARGER** : projet enregistré dans `project.pyx`
-
-## Tactile (en cours)
-- Problème connu : sous Termux:X11, la souris X11 ne réagit pas bien au doigt dans l'éditeur.
-- Contournement : dans les réglages de l'appli Termux:X11, passer le mode d'entrée tactile en « Direct touch » (le doigt clique là où on touche).
-- À faire : gérer le tactile dans le moteur (appui, glisser, appui long pour effacer), boutons plus grands, et un mode gomme toujours visible.
-- Chaque point sera testé sur téléphone avant de passer au suivant.
+Tous droits réservés. Voir `LICENSE`.

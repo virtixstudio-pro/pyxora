@@ -2,15 +2,21 @@
 #include <jni.h>
 #include <atomic>
 #include <mutex>
+#include <string>
 #include <vector>
 #include "pyxora.hpp"
 int pyxora_main();
-static JNIEnv* g_env; static jobject g_obj; static jmethodID g_setup, g_frame, g_setVol;
+static JNIEnv* g_env; static jobject g_obj;
+static jmethodID g_setup, g_frame, g_setVol, g_readFile, g_playSound;
+static std::string g_dataDir;
 static jintArray g_buf;
-static std::atomic<int> g_down{0}, g_x{0}, g_y{0}, g_quit{0}, g_volInit{-1};
+static std::atomic<int> g_quit{0}, g_volInit{-1};
 struct KeyEv { int k; bool down; };
 static std::mutex g_keyMu;
 static std::vector<KeyEv> g_keyQ;
+struct TouchEv { int id, action; float x, y; };
+static std::mutex g_touchMu;
+static std::vector<TouchEv> g_touchQ;
 namespace pyx {
 class AndroidPlatform : public Platform {
  public:
@@ -25,7 +31,36 @@ class AndroidPlatform : public Platform {
       lastVol_ = in.volCursor;
       if (g_env && g_obj && g_setVol) g_env->CallVoidMethod(g_obj, g_setVol, (jboolean)in.volCursor);
     }
-    in.mouse[0] = g_down.load() != 0; in.mx = g_x.load(); in.my = g_y.load();
+    {
+      std::lock_guard<std::mutex> lk(g_touchMu);
+      for (const auto& e : g_touchQ) {
+        if (e.action == 0) {
+          bool found = false;
+          for (auto& t : touches_) if (t.id == e.id) { t.x = e.x; t.y = e.y; found = true; break; }
+          if (!found) touches_.push_back({e.id, e.x, e.y});
+        } else if (e.action == 1) {
+          touches_.erase(std::remove_if(touches_.begin(), touches_.end(),
+                                        [&](const Active& t) { return t.id == e.id; }), touches_.end());
+        } else {
+          bool found = false;
+          for (auto& t : touches_) if (t.id == e.id) { t.x = e.x; t.y = e.y; found = true; break; }
+          if (!found) touches_.push_back({e.id, e.x, e.y});
+        }
+      }
+      g_touchQ.clear();
+    }
+    in.touchCount = std::min(int(touches_.size()), Input::MaxTouches);
+    for (int i = 0; i < in.touchCount; ++i) {
+      in.touches[i].id = touches_[size_t(i)].id;
+      in.touches[i].x = touches_[size_t(i)].x;
+      in.touches[i].y = touches_[size_t(i)].y;
+    }
+    if (in.touchCount > 0) {
+      in.mouse[0] = true;
+      in.mx = int(touches_[0].x); in.my = int(touches_[0].y);
+    } else {
+      in.mouse[0] = false;
+    }
     if (g_quit.load()) in.quit = true;
     for (int k = 0; k < 2; ++k) {
       if (pendingRelease_[k]) { keyState_[k] = false; pendingRelease_[k] = false; }
@@ -52,8 +87,35 @@ class AndroidPlatform : public Platform {
     using namespace std::chrono;
     return duration<double>(steady_clock::now().time_since_epoch()).count();
   }
+  std::vector<uint8_t> readFile(const std::string& path) override {
+    std::vector<uint8_t> out;
+    if (!g_env || !g_obj || !g_readFile) return Platform::readFile(path);
+    jstring js = g_env->NewStringUTF(path.c_str());
+    jbyteArray arr = (jbyteArray)g_env->CallObjectMethod(g_obj, g_readFile, js);
+    g_env->DeleteLocalRef(js);
+    if (!arr) return Platform::readFile(path);
+    jsize n = g_env->GetArrayLength(arr);
+    if (n > 0) {
+      out.resize(size_t(n));
+      g_env->GetByteArrayRegion(arr, 0, n, reinterpret_cast<jbyte*>(out.data()));
+    }
+    g_env->DeleteLocalRef(arr);
+    if (out.empty()) return Platform::readFile(path);
+    return out;
+  }
+  std::string dataDir() const override { return g_dataDir.empty() ? "." : g_dataDir; }
+  void playAudio(const Sound& s, float volume) override {
+    if (!g_env || !g_obj || !g_playSound || s.pcm.empty()) return;
+    jsize n = jsize(s.pcm.size() * 2);
+    jbyteArray arr = g_env->NewByteArray(n);
+    g_env->SetByteArrayRegion(arr, 0, n, reinterpret_cast<const jbyte*>(s.pcm.data()));
+    g_env->CallVoidMethod(g_obj, g_playSound, arr, (jint)s.rate, (jint)s.channels, (jfloat)volume);
+    g_env->DeleteLocalRef(arr);
+  }
 
  private:
+  struct Active { int id; float x, y; };
+  std::vector<Active> touches_;
   bool first_ = true, lastVol_ = true;
   bool keyState_[2] = {false, false}, pendingRelease_[2] = {false, false}, activated_[2] = {false, false};
 };
@@ -68,14 +130,32 @@ JNIEXPORT void JNICALL Java_com_virtix_pyxora_PyxoraActivity_nativeRun(JNIEnv* e
   g_env = e; g_obj = o; jclass k = e->GetObjectClass(o);
   g_setup = e->GetMethodID(k, "setup", "(II)[I"); g_frame = e->GetMethodID(k, "frame", "()V");
   g_setVol = e->GetMethodID(k, "setVolCursor", "(Z)V");
+  g_readFile = e->GetMethodID(k, "readFile", "(Ljava/lang/String;)[B");
+  g_playSound = e->GetMethodID(k, "playSound", "([BIIF)V");
   jmethodID getVol = e->GetMethodID(k, "getVolCursor", "()Z");
   if (getVol) g_volInit = e->CallBooleanMethod(o, getVol) ? 1 : 0;
-  g_quit = 0; g_down = 0;
+  jmethodID getDir = e->GetMethodID(k, "getFilesDirPath", "()Ljava/lang/String;");
+  if (getDir) {
+    jstring d = (jstring)e->CallObjectMethod(o, getDir);
+    if (d) {
+      const char* c = e->GetStringUTFChars(d, nullptr);
+      if (c) { g_dataDir = c; e->ReleaseStringUTFChars(d, c); }
+      e->DeleteLocalRef(d);
+    }
+  }
+  g_quit = 0;
   { std::lock_guard<std::mutex> lk(g_keyMu); g_keyQ.clear(); }
+  { std::lock_guard<std::mutex> lk(g_touchMu); g_touchQ.clear(); }
   pyxora_main();
 }
 JNIEXPORT void JNICALL Java_com_virtix_pyxora_PyxoraActivity_nativeTouch(JNIEnv*, jclass, jint a, jfloat x, jfloat y) {
-  g_x = (int)x; g_y = (int)y; g_down = (a == 0 || a == 2) ? 1 : 0;
+  int act = a == 0 ? 0 : (a == 2 ? 2 : 1);
+  std::lock_guard<std::mutex> lk(g_touchMu);
+  g_touchQ.push_back({0, act, x, y});
+}
+JNIEXPORT void JNICALL Java_com_virtix_pyxora_PyxoraActivity_nativeTouchId(JNIEnv*, jclass, jint id, jint action, jfloat x, jfloat y) {
+  std::lock_guard<std::mutex> lk(g_touchMu);
+  g_touchQ.push_back({(int)id, (int)action, x, y});
 }
 JNIEXPORT void JNICALL Java_com_virtix_pyxora_PyxoraActivity_nativeKey(JNIEnv*, jclass, jint k, jboolean down) {
   std::lock_guard<std::mutex> lk(g_keyMu);

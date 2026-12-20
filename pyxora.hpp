@@ -16,17 +16,35 @@
 //   }
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
+#define STB_IMAGE_IMPLEMENTATION
+#define STB_IMAGE_STATIC
+#include "third_party/stb_image.h"
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 namespace pyx {
 
@@ -120,13 +138,23 @@ class Canvas {
   }
 
   void blit(const Canvas& s, int x, int y, int scale = 1) {  // sprite avec alpha
-    for (int j = 0; j < s.h_; ++j)
-      for (int i = 0; i < s.w_; ++i) {
-        uint32_t p = s.px_[size_t(j) * s.w_ + i];
+    blitRegion(s, 0, 0, s.w_, s.h_, x, y, scale);
+  }
+
+  void blitRegion(const Canvas& s, int sx, int sy, int sw, int sh, int x, int y, int scale = 1) {
+    if (scale <= 0) return;
+    for (int j = 0; j < sh; ++j) {
+      int syy = sy + j;
+      if (syy < 0 || syy >= s.h_) continue;
+      for (int i = 0; i < sw; ++i) {
+        int sxx = sx + i;
+        if (sxx < 0 || sxx >= s.w_) continue;
+        uint32_t p = s.px_[size_t(syy) * s.w_ + sxx];
         if (!(p >> 24)) continue;
         rect(x + i * scale, y + j * scale, scale, scale,
              {uint8_t(p >> 16), uint8_t(p >> 8), uint8_t(p), uint8_t(p >> 24)});
       }
+    }
   }
 
  private:
@@ -169,14 +197,337 @@ inline Canvas sprite(std::initializer_list<const char*> rows) {
   return c;
 }
 
+// ------------------------------------------------------- images et sprites
+inline Canvas decodePng(const std::vector<uint8_t>& bytes) {
+  if (bytes.empty()) return Canvas(0, 0, 0);
+  int w = 0, h = 0, n = 0;
+  unsigned char* p = stbi_load_from_memory(bytes.data(), int(bytes.size()), &w, &h, &n, 4);
+  if (!p || w <= 0 || h <= 0) {
+    if (p) stbi_image_free(p);
+    return Canvas(0, 0, 0);
+  }
+  Canvas c(w, h, 0);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      const unsigned char* q = p + (size_t(y) * w + x) * 4;
+      c.put(x, y, Color{q[0], q[1], q[2], q[3]}.pack());
+    }
+  stbi_image_free(p);
+  return c;
+}
+
+inline Canvas missingTexture() {
+  Canvas c(16, 16, 0);
+  for (int y = 0; y < 16; ++y)
+    for (int x = 0; x < 16; ++x)
+      c.put(x, y, (((x / 4) + (y / 4)) & 1) ? rgb(170, 45, 45).pack() : rgb(45, 45, 52).pack());
+  return c;
+}
+
+struct SpriteSheet {
+  std::shared_ptr<Canvas> tex;
+  int fw = 0, fh = 0, cols = 0, rows = 0, count = 0;
+  bool valid() const { return tex && tex->w() > 0 && fw > 0 && fh > 0 && count > 0; }
+  int frameX(int i) const { return cols > 0 ? (i % cols) * fw : 0; }
+  int frameY(int i) const { return cols > 0 ? (i / cols) * fh : 0; }
+};
+
+inline SpriteSheet makeSheet(const Canvas& tex, int fw, int fh) {
+  SpriteSheet s;
+  if (fw <= 0 || fh <= 0 || tex.w() < fw || tex.h() < fh) return s;
+  s.tex = std::make_shared<Canvas>(tex);
+  s.fw = fw; s.fh = fh;
+  s.cols = tex.w() / fw; s.rows = tex.h() / fh;
+  s.count = s.cols * s.rows;
+  return s;
+}
+
+struct Animation {
+  SpriteSheet sheet;
+  std::vector<int> frames;
+  float fps = 8, time = 0;
+  bool loop = true;
+  void reset() { time = 0; }
+  void advance(float dt) {
+    if (frames.empty() || fps <= 0) return;
+    time += dt;
+    if (!loop && int(time * fps) >= int(frames.size())) time = float(frames.size()) / fps;
+  }
+  int frame() const {
+    if (frames.empty()) return 0;
+    if (fps <= 0) return frames[0];
+    int i = int(time * fps);
+    if (loop) return frames[size_t(i) % frames.size()];
+    if (i >= int(frames.size())) i = int(frames.size()) - 1;
+    return frames[size_t(i)];
+  }
+};
+
+// ------------------------------------------------------------ son et donnees
+struct Sound {
+  std::vector<int16_t> pcm;
+  int rate = 22050, channels = 1;
+  bool valid() const { return !pcm.empty(); }
+};
+
+inline Sound loadWav(const std::vector<uint8_t>& b) {
+  Sound s;
+  auto r16 = [&](size_t p) -> unsigned { return unsigned(b[p]) | (unsigned(b[p + 1]) << 8); };
+  auto r32 = [&](size_t p) -> uint32_t {
+    return uint32_t(b[p]) | (uint32_t(b[p + 1]) << 8) | (uint32_t(b[p + 2]) << 16) | (uint32_t(b[p + 3]) << 24);
+  };
+  if (b.size() < 44 || std::memcmp(b.data(), "RIFF", 4) != 0 || std::memcmp(b.data() + 8, "WAVE", 4) != 0) return s;
+  size_t pos = 12;
+  int format = 0, bits = 0, ch = 0, rate = 0;
+  const uint8_t* data = nullptr;
+  size_t dataSize = 0;
+  while (pos + 8 <= b.size()) {
+    const uint8_t* id = b.data() + pos;
+    size_t sz = r32(pos + 4);
+    pos += 8;
+    if (pos + sz > b.size()) sz = b.size() - pos;
+    if (std::memcmp(id, "fmt ", 4) == 0 && sz >= 16) {
+      format = int(r16(pos)); ch = int(r16(pos + 2)); rate = int(r32(pos + 4)); bits = int(r16(pos + 14));
+    } else if (std::memcmp(id, "data", 4) == 0) {
+      data = b.data() + pos; dataSize = sz;
+    }
+    pos += sz + (sz & 1);
+  }
+  if (!data || format != 1 || ch < 1 || ch > 2 || rate <= 0 || (bits != 8 && bits != 16)) return s;
+  s.rate = rate; s.channels = ch;
+  if (bits == 16) {
+    size_t n = dataSize / 2;
+    s.pcm.resize(n);
+    for (size_t i = 0; i < n; ++i) s.pcm[i] = int16_t(uint16_t(data[i * 2]) | (uint16_t(data[i * 2 + 1]) << 8));
+  } else {
+    s.pcm.resize(dataSize);
+    for (size_t i = 0; i < dataSize; ++i) s.pcm[i] = int16_t((int(data[i]) - 128) << 8);
+  }
+  return s;
+}
+
+inline Sound makeTone(float hz, float seconds, float volume = 0.4f, int rate = 22050) {
+  Sound s;
+  s.rate = rate; s.channels = 1;
+  int n = std::max(1, int(seconds * rate));
+  s.pcm.resize(size_t(n));
+  for (int i = 0; i < n; ++i) {
+    float t = float(i) / rate;
+    float env = std::min(1.f, i / (rate * 0.01f)) * std::min(1.f, (n - i) / (rate * 0.04f));
+    float v = std::sin(6.2831853f * hz * t) * volume * env;
+    s.pcm[size_t(i)] = int16_t(std::clamp(v, -1.f, 1.f) * 32767.f);
+  }
+  return s;
+}
+
+// --------------------------------------------------------- entites, tuiles
+struct Entity {
+  float x = 0, y = 0, w = 0, h = 0;
+  float vx = 0, vy = 0;
+  int scale = 1;
+  bool active = true, solid = false, grounded = false;
+  std::shared_ptr<Canvas> image;
+  SpriteSheet sheet;
+  std::vector<int> frames;
+  float fps = 0, animTime = 0;
+  int frame = 0;
+  bool loopAnim = true;
+
+  Rect rect() const { return {x, y, w, h}; }
+  bool hits(const Entity& o) const { return active && o.active && rect().hits(o.rect()); }
+  void move(float dt) { x += vx * dt; y += vy * dt; }
+  void updateAnim(float dt) {
+    if (frames.empty() || fps <= 0) return;
+    animTime += dt;
+    int i = int(animTime * fps);
+    if (loopAnim) frame = frames[size_t(i) % frames.size()];
+    else frame = frames[size_t(std::min(i, int(frames.size()) - 1))];
+  }
+  Entity& animate(int fw, int fh, int count, float fpsValue = 8, bool loop = true) {
+    if (!image) return *this;
+    sheet = makeSheet(*image, fw, fh);
+    frames.clear();
+    int n = std::min(count, sheet.count);
+    for (int i = 0; i < n; ++i) frames.push_back(i);
+    fps = fpsValue; loopAnim = loop; animTime = 0;
+    frame = frames.empty() ? 0 : frames[0];
+    w = float(sheet.fw * scale); h = float(sheet.fh * scale);
+    return *this;
+  }
+  Entity& play(const SpriteSheet& s, const std::vector<int>& fr, float fpsValue = 8, bool loop = true) {
+    sheet = s; frames = fr; fps = fpsValue; loopAnim = loop; animTime = 0;
+    frame = frames.empty() ? 0 : frames[0];
+    w = float(sheet.fw * scale); h = float(sheet.fh * scale);
+    return *this;
+  }
+};
+
+struct Tilemap {
+  SpriteSheet tileset;
+  int cols = 0, rows = 0, tileSize = 16;
+  std::vector<int> cells;  // -1 = vide, sinon index de tuile dans tileset
+  std::vector<uint8_t> solid;
+
+  void resize(int c, int r, int t = 16) {
+    cols = c; rows = r; tileSize = t;
+    cells.assign(size_t(c) * r, -1);
+  }
+  int at(int c, int r) const {
+    if (c < 0 || r < 0 || c >= cols || r >= rows) return -1;
+    return cells[size_t(r) * cols + c];
+  }
+  void set(int c, int r, int tile) {
+    if (c >= 0 && r >= 0 && c < cols && r < rows) cells[size_t(r) * cols + c] = tile;
+  }
+  bool solidCell(int c, int r) const {
+    int t = at(c, r);
+    if (t < 0) return false;
+    return size_t(t) >= solid.size() ? true : solid[size_t(t)] != 0;
+  }
+  bool solidAt(float x, float y) const {
+    return solidCell(int(std::floor(x / tileSize)), int(std::floor(y / tileSize)));
+  }
+  float pixelW() const { return float(cols * tileSize); }
+  float pixelH() const { return float(rows * tileSize); }
+
+  bool move(Entity& e, float dt) const {
+    bool hit = false;
+    const float eps = 0.001f;
+    auto colsRange = [&](float x, int& c0, int& c1) {
+      c0 = int(std::floor(x / tileSize));
+      c1 = int(std::floor((x + std::max(0.f, e.w - eps)) / tileSize));
+    };
+    auto rowsRange = [&](float y, int& r0, int& r1) {
+      r0 = int(std::floor(y / tileSize));
+      r1 = int(std::floor((y + std::max(0.f, e.h - eps)) / tileSize));
+    };
+    e.x += e.vx * dt;
+    int c0, c1, r0, r1;
+    colsRange(e.x, c0, c1); rowsRange(e.y, r0, r1);
+    bool hitX = false;
+    for (int r = r0; r <= r1 && !hitX; ++r)
+      for (int c = c0; c <= c1; ++c)
+        if (solidCell(c, r)) {
+          if (e.vx > 0) e.x = float(c * tileSize) - e.w;
+          else if (e.vx < 0) e.x = float((c + 1) * tileSize);
+          e.vx = 0; hitX = true; hit = true; break;
+        }
+    e.y += e.vy * dt;
+    e.grounded = false;
+    colsRange(e.x, c0, c1); rowsRange(e.y, r0, r1);
+    bool hitY = false;
+    for (int r = r0; r <= r1 && !hitY; ++r)
+      for (int c = c0; c <= c1; ++c)
+        if (solidCell(c, r)) {
+          if (e.vy > 0) { e.y = float(r * tileSize) - e.h; e.grounded = true; }
+          else if (e.vy < 0) { e.y = float((r + 1) * tileSize); }
+          e.vy = 0; hitY = true; hit = true; break;
+        }
+    return hit;
+  }
+};
+
+struct Camera {
+  float x = 0, y = 0;
+  void follow(float tx, float ty, int viewW, int viewH, float smooth = 0.15f) {
+    float gx = tx - viewW * 0.5f, gy = ty - viewH * 0.5f;
+    if (smooth >= 1.f) { x = gx; y = gy; }
+    else { x += (gx - x) * smooth; y += (gy - y) * smooth; }
+  }
+  void follow(const Entity& e, int viewW, int viewH, float smooth = 0.15f) {
+    follow(e.x + e.w * 0.5f, e.y + e.h * 0.5f, viewW, viewH, smooth);
+  }
+  void clamp(float minX, float minY, float maxX, float maxY) {
+    x = std::clamp(x, minX, std::max(minX, maxX));
+    y = std::clamp(y, minY, std::max(minY, maxY));
+  }
+};
+
+// ------------------------------------------------------ particules et tweens
+struct Particles {
+  struct Item { float x, y, vx, vy, life, maxLife, size, gravity; Color color; };
+  std::vector<Item> list;
+  uint32_t seed = 123456789u;
+  float rnd(float a, float b) {
+    seed = seed * 1664525u + 1013904223u;
+    return a + (b - a) * ((seed >> 8) / 16777216.f);
+  }
+  void burst(float x, float y, int count, Color color, float speed = 90, float life = 0.45f,
+             float size = 3, float gravity = 180) {
+    for (int i = 0; i < count; ++i) {
+      float a = rnd(0, 6.2831853f), s = rnd(speed * 0.35f, speed);
+      list.push_back({x, y, std::cos(a) * s, std::sin(a) * s, life * rnd(0.6f, 1.1f),
+                      life, size, gravity, color});
+    }
+  }
+  void update(float dt) {
+    for (auto& p : list) {
+      p.life -= dt;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      p.vy += p.gravity * dt;
+    }
+    list.erase(std::remove_if(list.begin(), list.end(), [](const Item& p) { return p.life <= 0; }), list.end());
+  }
+  void clear() { list.clear(); }
+  bool empty() const { return list.empty(); }
+};
+
+enum class Ease { Linear, QuadIn, QuadOut, QuadInOut, SineInOut };
+inline float applyEase(Ease e, float t) {
+  t = std::clamp(t, 0.f, 1.f);
+  switch (e) {
+    case Ease::QuadIn: return t * t;
+    case Ease::QuadOut: return 1 - (1 - t) * (1 - t);
+    case Ease::QuadInOut: return t < 0.5f ? 2 * t * t : 1 - std::pow(-2 * t + 2, 2.f) / 2;
+    case Ease::SineInOut: return -(std::cos(3.14159265f * t) - 1) / 2;
+    default: return t;
+  }
+}
+
+struct Tween {
+  float* target = nullptr;
+  float from = 0, to = 0, duration = 1, elapsed = 0;
+  Ease ease = Ease::QuadOut;
+  bool loop = false, done = true;
+  void start(float& var, float toValue, float dur, Ease e = Ease::QuadOut, bool looping = false) {
+    target = &var; from = var; to = toValue; duration = std::max(0.0001f, dur);
+    elapsed = 0; ease = e; loop = looping; done = false;
+  }
+  float update(float dt) {
+    if (!target) return 0;
+    if (done) return *target;
+    elapsed += dt;
+    float t = elapsed / duration;
+    if (loop) t = t - std::floor(t);
+    else if (t >= 1.f) { t = 1.f; done = true; }
+    *target = from + (to - from) * applyEase(ease, t);
+    return *target;
+  }
+  float value() const {
+    if (!target) return 0;
+    float t = duration > 0 ? std::clamp(elapsed / duration, 0.f, 1.f) : 1.f;
+    return from + (to - from) * applyEase(ease, t);
+  }
+};
+
 // ---------------------------------------------------------------- entrées
-enum class Key { Left, Right, Up, Down, Space, Escape, W, A, S, D, VolUp, VolDown, Count };
+enum class Key { Left, Right, Up, Down, Space, Escape, W, A, S, D, VolUp, VolDown, Z, X, Enter, Count };
+
+struct TouchPoint {
+  int id = -1;
+  float x = 0, y = 0;
+};
 
 struct Input {
   static constexpr int N = int(Key::Count);
+  static constexpr int MaxTouches = 8;
   bool cur[N] = {}, prev[N] = {};
   bool mouse[3] = {}, mousePrev[3] = {};
   int mx = 0, my = 0;
+  TouchPoint touches[MaxTouches];
+  int touchCount = 0;
+  float vaxisX = 0, vaxisY = 0;       // croix directionnelle virtuelle
+  bool vbtn[2] = {}, vbtnPrev[2] = {};  // boutons d'action virtuels
   bool quit = false;
   bool volCursor = true;  // curseur pilote par les boutons volume (Android)
 
@@ -186,8 +537,25 @@ struct Input {
   void endFrame() {
     std::memcpy(prev, cur, sizeof cur);
     std::memcpy(mousePrev, mouse, sizeof mouse);
+    vbtnPrev[0] = vbtn[0];
+    vbtnPrev[1] = vbtn[1];
   }
 };
+
+inline std::vector<uint8_t> readBytes(const std::string& path) {
+  std::vector<uint8_t> out;
+  FILE* f = std::fopen(path.c_str(), "rb");
+  if (!f) return out;
+  std::fseek(f, 0, SEEK_END);
+  long n = std::ftell(f);
+  std::fseek(f, 0, SEEK_SET);
+  if (n > 0) {
+    out.resize(size_t(n));
+    if (std::fread(out.data(), 1, size_t(n), f) != size_t(n)) out.clear();
+  }
+  std::fclose(f);
+  return out;
+}
 
 // ------------------------------------------------ interfaces bas niveau
 class Platform {  // à implémenter par OS (voir platform_x11.cpp)
@@ -196,6 +564,15 @@ class Platform {  // à implémenter par OS (voir platform_x11.cpp)
   virtual void poll(Input& in) = 0;
   virtual void present(const Canvas& c) = 0;
   virtual double time() const = 0;
+
+  // Fichiers : chemin direct puis dossier assets/.
+  virtual std::vector<uint8_t> readFile(const std::string& path) {
+    std::vector<uint8_t> out = readBytes(path);
+    if (out.empty()) out = readBytes("assets/" + path);
+    return out;
+  }
+  virtual std::string dataDir() const { return "."; }
+  virtual void playAudio(const Sound&, float) {}
   static std::unique_ptr<Platform> create(const char* title, int w, int h);
 };
 
@@ -206,17 +583,15 @@ struct Game {
   virtual void draw(Canvas&) {}
 };
 
-inline int run(Game& g, const char* title, int w, int h) {
-  auto plat = Platform::create(title, w, h);
-  if (!plat) return 1;
+inline int runOn(Platform& plat, Game& g, int w, int h) {
   Canvas canvas(w, h);
   Input in;
   g.start(canvas);
   const double step = 1.0 / 60.0;
-  double acc = 0, last = plat->time();
+  double acc = 0, last = plat.time();
   while (!in.quit) {
-    plat->poll(in);
-    double now = plat->time();
+    plat.poll(in);
+    double now = plat.time();
     acc += std::min(now - last, 0.25);
     last = now;
     bool ran = false;
@@ -228,12 +603,18 @@ inline int run(Game& g, const char* title, int w, int h) {
     }
     if (ran) {
       g.draw(canvas);
-      plat->present(canvas);
+      plat.present(canvas);
     } else {
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
   }
   return 0;
+}
+
+inline int run(Game& g, const char* title, int w, int h) {
+  auto plat = Platform::create(title, w, h);
+  if (!plat) return 1;
+  return runOn(*plat, g, w, h);
 }
 
 // --------------------------------------------------------- texte (5x7)
@@ -262,13 +643,27 @@ inline const uint8_t* glyph(char ch) {
 // ------------------------------------------------- l'API facile : Pyxora
 class Pyxora : public Game {
  public:
-  Pyxora(const char* title = "Pyxora", int w = 640, int h = 480) : title_(title), w_(w), h_(h) {}
+  Camera cam;  // camera courante (0,0 par defaut), appliquee par draw()
 
-  // Lance le jeu : "loop" est appelée 60 fois par seconde. Échap quitte.
-  int run(std::function<void(Pyxora&)> loop) {
-    loop_ = std::move(loop);
-    return pyx::run(*this, title_.c_str(), w_, h_);
+  Pyxora(const char* title = "Pyxora", int w = 640, int h = 480) : title_(title), w_(w), h_(h) {
+    plat_ = Platform::create(title, w, h);
+    platform_ = plat_.get();
   }
+
+  // Lance le jeu : "loop" est appelée 60 fois par seconde, ou la scène courante. Échap quitte.
+  int run(std::function<void(Pyxora&)> loop = {}) {
+    if (loop) loop_ = std::move(loop);
+    if (!plat_) return 1;
+    return pyx::runOn(*plat_, *this, w_, h_);
+  }
+
+  // scènes : g.scene("menu", ...), g.go("jeu"), puis g.run()
+  void scene(const std::string& name, std::function<void(Pyxora&)> fn) {
+    scenes_[name] = std::move(fn);
+    if (scene_.empty()) scene_ = name;
+  }
+  void go(const std::string& name) { pendingScene_ = name; }
+  const std::string& sceneName() const { return scene_; }
 
   // infos
   int width() const { return w_; }
@@ -285,6 +680,117 @@ class Pyxora : public Game {
   float mouseY() const { return float(in_->my); }
   bool click() const { return in_->clicked(0); }
   bool mouseDown(int b = 0) const { return in_->mouse[b]; }
+
+  // entrées unifiées : clavier + croix / boutons virtuels
+  float axisX() const {
+    float x = 0;
+    if (in_->down(Key::Left) || in_->down(Key::A)) x -= 1;
+    if (in_->down(Key::Right) || in_->down(Key::D)) x += 1;
+    return std::clamp(x + in_->vaxisX, -1.f, 1.f);
+  }
+  float axisY() const {
+    float y = 0;
+    if (in_->down(Key::Up) || in_->down(Key::W)) y -= 1;
+    if (in_->down(Key::Down) || in_->down(Key::S)) y += 1;
+    return std::clamp(y + in_->vaxisY, -1.f, 1.f);
+  }
+  bool action(int i = 0) const {
+    bool k = i == 0 ? (in_->down(Key::Space) || in_->down(Key::Z))
+                    : (in_->down(Key::X) || in_->down(Key::Enter));
+    return k || (i >= 0 && i < 2 && in_->vbtn[i]);
+  }
+  bool actionPressed(int i = 0) const {
+    bool k = i == 0 ? (in_->pressed(Key::Space) || in_->pressed(Key::Z))
+                    : (in_->pressed(Key::X) || in_->pressed(Key::Enter));
+    return k || (i >= 0 && i < 2 && in_->vbtn[i] && !in_->vbtnPrev[i]);
+  }
+  void touchControls(bool on = true) { touchUi_ = on; }
+  bool touchControlsEnabled() const { return touchUi_; }
+
+  // images, feuilles et entités
+  Canvas loadImage(const std::string& path) {
+    return decodePng(platform_ ? platform_->readFile(path) : readBytes(path));
+  }
+  SpriteSheet sheet(const std::string& path, int fw, int fh) { return makeSheet(loadImage(path), fw, fh); }
+  Entity entity(const std::string& path, float x = 0, float y = 0) {
+    Entity e;
+    e.x = x; e.y = y;
+    Canvas c = loadImage(path);
+    if (c.w() > 0 && c.h() > 0) {
+      e.image = std::make_shared<Canvas>(std::move(c));
+    } else {
+      e.image = std::make_shared<Canvas>(missingTexture());
+    }
+    e.w = float(e.image->w()); e.h = float(e.image->h());
+    return e;
+  }
+  Tilemap tilemap(const std::string& path, int tileSize, const std::vector<std::string>& rows,
+                  const std::string& legend = ".#", int srcSize = 0) {
+    Tilemap m;
+    int src = srcSize > 0 ? srcSize : tileSize;
+    m.tileset = sheet(path, src, src);
+    int cols = 0;
+    for (const auto& r : rows) cols = std::max(cols, int(r.size()));
+    m.resize(cols, int(rows.size()), tileSize);
+    for (int r = 0; r < int(rows.size()); ++r)
+      for (int c = 0; c < int(rows[size_t(r)].size()); ++c) {
+        size_t p = legend.find(rows[size_t(r)][size_t(c)]);
+        if (p != std::string::npos && p > 0) m.set(c, r, int(p) - 1);
+      }
+    return m;
+  }
+
+  // son (WAV ou makeTone), silencieux sur les plateformes sans audio
+  Sound loadSound(const std::string& path) {
+    return loadWav(platform_ ? platform_->readFile(path) : readBytes(path));
+  }
+  void play(const Sound& s, float volume = 1.f) {
+    if (platform_ && s.valid()) platform_->playAudio(s, volume);
+  }
+  void playSound(const std::string& path, float volume = 1.f) { play(loadSound(path), volume); }
+
+  // sauvegarde simple clé/valeur dans le dossier de données de l'application
+  std::string dataPath(const std::string& name) const {
+    std::string d = platform_ ? platform_->dataDir() : ".";
+    if (d.empty()) d = ".";
+    return d + "/" + name;
+  }
+  int loadInt(const std::string& key, int def = 0) const {
+    auto b = readBytes(dataPath("save.pyx"));
+    std::string text(b.begin(), b.end());
+    size_t pos = 0;
+    while (pos < text.size()) {
+      size_t end = text.find('\n', pos);
+      if (end == std::string::npos) end = text.size();
+      std::string line = text.substr(pos, end - pos);
+      size_t eq = line.find('=');
+      if (eq != std::string::npos && line.substr(0, eq) == key) return std::atoi(line.c_str() + eq + 1);
+      pos = end + 1;
+    }
+    return def;
+  }
+  void saveInt(const std::string& key, int value) {
+    std::vector<std::pair<std::string, int>> entries;
+    auto b = readBytes(dataPath("save.pyx"));
+    std::string text(b.begin(), b.end());
+    size_t pos = 0;
+    while (pos < text.size()) {
+      size_t end = text.find('\n', pos);
+      if (end == std::string::npos) end = text.size();
+      std::string line = text.substr(pos, end - pos);
+      size_t eq = line.find('=');
+      if (eq != std::string::npos) entries.push_back({line.substr(0, eq), std::atoi(line.c_str() + eq + 1)});
+      pos = end + 1;
+    }
+    bool found = false;
+    for (auto& e : entries)
+      if (e.first == key) { e.second = value; found = true; }
+    if (!found) entries.push_back({key, value});
+    FILE* f = std::fopen(dataPath("save.pyx").c_str(), "wb");
+    if (!f) return;
+    for (const auto& e : entries) std::fprintf(f, "%s=%d\n", e.first.c_str(), e.second);
+    std::fclose(f);
+  }
 
   // dessin
   void clear(Color c = colors::black) { cv_->clear(c); }
@@ -303,6 +809,44 @@ class Pyxora : public Game {
       cx += 6 * scale;
     }
   }
+  void draw(const SpriteSheet& s, int frame, float x, float y, int scale = 1) {
+    if (!s.valid()) return;
+    int f = std::clamp(frame, 0, s.count - 1);
+    cv_->blitRegion(*s.tex, s.frameX(f), s.frameY(f), s.fw, s.fh, int(x - cam.x), int(y - cam.y), scale);
+  }
+  void draw(Entity& e) {
+    if (!e.active) return;
+    if (!e.frames.empty() && e.fps > 0) e.updateAnim(dt_);
+    if (e.sheet.valid() && !e.frames.empty()) {
+      int f = e.frame;
+      cv_->blitRegion(*e.sheet.tex, e.sheet.frameX(f), e.sheet.frameY(f), e.sheet.fw, e.sheet.fh,
+                      int(e.x - cam.x), int(e.y - cam.y), e.scale);
+    } else if (e.image) {
+      cv_->blit(*e.image, int(e.x - cam.x), int(e.y - cam.y), e.scale);
+    }
+  }
+  void draw(const Tilemap& m) {
+    if (!m.tileset.valid()) return;
+    int c0 = std::max(0, int(std::floor(cam.x / m.tileSize)));
+    int r0 = std::max(0, int(std::floor(cam.y / m.tileSize)));
+    int c1 = std::min(m.cols - 1, int(std::floor((cam.x + w_) / m.tileSize)));
+    int r1 = std::min(m.rows - 1, int(std::floor((cam.y + h_) / m.tileSize)));
+    int scale = m.tileset.fw > 0 ? std::max(1, m.tileSize / m.tileset.fw) : 1;
+    for (int r = r0; r <= r1; ++r)
+      for (int c = c0; c <= c1; ++c) {
+        int t = m.at(c, r);
+        if (t >= 0) draw(m.tileset, t, c * float(m.tileSize), r * float(m.tileSize), scale);
+      }
+  }
+  void draw(const Particles& p) {
+    for (const auto& q : p.list) {
+      if (q.life <= 0) continue;
+      Color c = q.color;
+      c.a = uint8_t(std::clamp(q.life / q.maxLife, 0.f, 1.f) * c.a);
+      int s = std::max(1, int(q.size));
+      cv_->rect(int(q.x - cam.x - s * 0.5f), int(q.y - cam.y - s * 0.5f), s, s, c);
+    }
+  }
 
   // outils
   float random(float a, float b) {  // nombre au hasard entre a et b
@@ -311,17 +855,105 @@ class Pyxora : public Game {
   }
 
  private:
+  struct TouchLayout {
+    Rect left, right, up, down;
+    float ax = 0, ay = 0, ar = 34, bx = 0, by = 0, br = 28;
+  };
+  static TouchLayout layoutFor(int w, int h) {
+    TouchLayout l;
+    float cx = 72, cy = h - 72.f;
+    l.left = {cx - 70, cy - 22, 46, 46};
+    l.right = {cx + 24, cy - 22, 46, 46};
+    l.up = {cx - 23, cy - 68, 46, 46};
+    l.down = {cx - 23, cy + 22, 46, 46};
+    l.ax = w - 62.f; l.ay = h - 62.f; l.ar = 34;
+    l.bx = w - 136.f; l.by = h - 90.f; l.br = 28;
+    return l;
+  }
+  void updateTouch(Input& in) {
+    in.vaxisX = in.vaxisY = 0;
+    in.vbtn[0] = in.vbtn[1] = false;
+    if (!touchUi_) return;
+    TouchLayout l = layoutFor(w_, h_);
+    auto apply = [&](float x, float y) {
+      if (l.left.contains(x, y)) in.vaxisX -= 1;
+      if (l.right.contains(x, y)) in.vaxisX += 1;
+      if (l.up.contains(x, y)) in.vaxisY -= 1;
+      if (l.down.contains(x, y)) in.vaxisY += 1;
+      float da = (x - l.ax) * (x - l.ax) + (y - l.ay) * (y - l.ay);
+      if (da <= l.ar * l.ar) in.vbtn[0] = true;
+      float db = (x - l.bx) * (x - l.bx) + (y - l.by) * (y - l.by);
+      if (db <= l.br * l.br) in.vbtn[1] = true;
+    };
+    if (in.touchCount > 0) {
+      for (int i = 0; i < std::min(in.touchCount, Input::MaxTouches); ++i) apply(in.touches[i].x, in.touches[i].y);
+    } else if (in.mouse[0]) {
+      apply(float(in.mx), float(in.my));
+    }
+    in.vaxisX = std::clamp(in.vaxisX, -1.f, 1.f);
+    in.vaxisY = std::clamp(in.vaxisY, -1.f, 1.f);
+  }
+  void arrow(float cx, float cy, float s, int dir, Color c) {
+    int S = int(s);
+    for (int d = -S; d <= S; ++d) {
+      int len = std::max(1, int((1.f - std::abs(float(d)) / S) * s * 1.1f));
+      if (dir == 1) cv_->rect(int(cx - S * 0.5f), int(cy + d), len, 1, c);
+      else if (dir == 0) cv_->rect(int(cx + S * 0.5f) - len, int(cy + d), len, 1, c);
+      else if (dir == 3) cv_->rect(int(cx + d), int(cy - S * 0.5f), 1, len, c);
+      else cv_->rect(int(cx + d), int(cy + S * 0.5f) - len, 1, len, c);
+    }
+  }
+  void drawTouchControls() {
+    TouchLayout l = layoutFor(w_, h_);
+    Color off = rgb(20, 23, 33, 190), on = rgb(96, 148, 255, 225), ink = rgb(236, 239, 246, 230);
+    auto box = [&](const Rect& r, bool active, int dir) {
+      cv_->rect(int(r.x), int(r.y), int(r.w), int(r.h), active ? on : off);
+      Color edge = active ? ink : rgb(110, 118, 140, 180);
+      cv_->rect(int(r.x), int(r.y), int(r.w), 2, edge);
+      cv_->rect(int(r.x), int(r.y + r.h - 2), int(r.w), 2, edge);
+      cv_->rect(int(r.x), int(r.y), 2, int(r.h), edge);
+      cv_->rect(int(r.x + r.w - 2), int(r.y), 2, int(r.h), edge);
+      arrow(r.x + r.w * 0.5f, r.y + r.h * 0.5f, 9, dir, ink);
+    };
+    box(l.left, in_ && in_->vaxisX < 0, 0);
+    box(l.right, in_ && in_->vaxisX > 0, 1);
+    box(l.up, in_ && in_->vaxisY < 0, 2);
+    box(l.down, in_ && in_->vaxisY > 0, 3);
+    auto btn = [&](float cx, float cy, float r, const char* label, bool active) {
+      cv_->circle(cx, cy, r + 2, active ? ink : rgb(110, 118, 140, 180));
+      cv_->circle(cx, cy, r, active ? on : off);
+      text(cx - 7, cy - 10, label, ink, 3);
+    };
+    btn(l.ax, l.ay, l.ar, "A", in_ && in_->vbtn[0]);
+    btn(l.bx, l.by, l.br, "B", in_ && in_->vbtn[1]);
+  }
+
   void start(Canvas& c) override { cv_ = &c; }
   void update(float dt, Input& in) override {
     in_ = &in;
     dt_ = dt;
     t_ += dt;
     if (in.pressed(Key::Escape)) in.quit = true;
+    updateTouch(in);
+    if (!pendingScene_.empty()) {
+      if (scenes_.count(pendingScene_)) scene_ = pendingScene_;
+      pendingScene_.clear();
+    }
     if (loop_) loop_(*this);
+    else if (auto it = scenes_.find(scene_); it != scenes_.end()) it->second(*this);
+  }
+  void draw(Canvas& c) override {
+    cv_ = &c;
+    if (touchUi_ && in_) drawTouchControls();
   }
 
   std::string title_;
   int w_, h_;
+  std::unique_ptr<Platform> plat_;
+  Platform* platform_ = nullptr;
+  std::map<std::string, std::function<void(Pyxora&)>> scenes_;
+  std::string scene_, pendingScene_;
+  bool touchUi_ = false;
   std::function<void(Pyxora&)> loop_;
   Canvas* cv_ = nullptr;
   Input* in_ = nullptr;
