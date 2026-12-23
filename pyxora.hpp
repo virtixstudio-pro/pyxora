@@ -599,6 +599,12 @@ class Platform {  // à implémenter par OS (voir platform_x11.cpp)
     std::fclose(f);
     return ok;
   }
+  // Export utilisateur : Downloads sur Android, dossier courant ailleurs.
+  virtual bool writeExport(const std::string& name, const std::vector<uint8_t>& data) {
+    std::string d = dataDir();
+    if (d.empty()) d = ".";
+    return writeFile(d + "/" + name, data);
+  }
   virtual std::string dataDir() const { return "."; }
   virtual void playAudio(const Sound&, float) {}
   static std::unique_ptr<Platform> create(const char* title, int w, int h);
@@ -793,6 +799,13 @@ class Pyxora : public Game {
     bool ok = data.empty() || std::fwrite(data.data(), 1, data.size(), f) == data.size();
     std::fclose(f);
     return ok;
+  }
+  bool writeExport(const std::string& name, const std::vector<uint8_t>& data) {
+    if (platform_) return platform_->writeExport(name, data);
+    return writeFile(name, data);
+  }
+  bool writeExportText(const std::string& name, const std::string& text) {
+    return writeExport(name, std::vector<uint8_t>(text.begin(), text.end()));
   }
   std::string readText(const std::string& path) const {
     std::vector<uint8_t> b = readFile(path);

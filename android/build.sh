@@ -4,7 +4,8 @@
 set -eu
 cd "$(dirname "$0")"
 
-OUT=out
+OUT=${OUT:-out}
+ASSETS=${ASSETS:-../assets}
 rm -rf "$OUT"
 mkdir -p "$OUT/lib/arm64-v8a" "$OUT/cls"
 
@@ -40,7 +41,7 @@ clang++ -std=c++17 -O2 -fPIC -shared -I.. \
 cp "$PREFIX/lib/libc++_shared.so" "$OUT/lib/arm64-v8a/"
 
 AA=""
-[ -d ../assets ] && AA="-A ../assets"
+[ -d "$ASSETS" ] && AA="-A $ASSETS"
 aapt2 link -o "$OUT/base.apk" -I "$ANDROID_JAR" \
   --manifest AndroidManifest.xml --min-sdk-version 24 --target-sdk-version 33 $AA
 javac --release 8 -cp "$ANDROID_JAR" -d "$OUT/cls" PyxoraActivity.java

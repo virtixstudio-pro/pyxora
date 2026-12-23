@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "pyxora_export.hpp"
 #include "pyxora_ui.hpp"
 
 using namespace pyx;
@@ -313,7 +314,32 @@ int main() {
           setStatus("AUCUN PROJET");
         }
       }
-      if (statusT > 0) g.text(636, 12, status, colors::yellow, 2);
+      if (button(g, "GPX", 632, 4, 56, 30)) {
+        std::vector<uint8_t> data = pyx::exp::exportGpx(serialize(assets, objs));
+        if (data.empty()) setStatus("PROJET SANS JOUEUR", 3);
+        else if (g.writeExport("export.gpxg", data)) setStatus("GPX EXPORTE");
+        else setStatus("ERREUR EXPORT", 3);
+      }
+      if (button(g, "PSP", 696, 4, 56, 30)) {
+        std::vector<uint8_t> data = pyx::exp::exportPbp(serialize(assets, objs));
+        if (data.empty()) setStatus("PROJET SANS JOUEUR", 3);
+        else if (g.writeExport("EBOOT.PBP", data)) setStatus("PSP EXPORTE");
+        else setStatus("ERREUR EXPORT", 3);
+      }
+      if (button(g, "APK", 760, 4, 56, 30)) {
+        std::string text = serialize(assets, objs);
+        pyx::exp::Project check;
+        if (!pyx::exp::parseProject(text, check)) {
+          setStatus("PROJET SANS JOUEUR", 3);
+        } else {
+          bool ok1 = g.writeExportText("game.pyx", text);
+          bool ok2 = g.writeExportText("export_apk.sh", pyx::exp::exportApkScript());
+          bool ok3 = g.writeExportText("LISEZMOI_APK.txt", pyx::exp::exportApkReadme());
+          if (ok1 && ok2 && ok3) setStatus("KIT APK EXPORTE", 3);
+          else setStatus("ERREUR EXPORT", 3);
+        }
+      }
+      if (statusT > 0) g.text(824, 13, status, colors::yellow, 1);
     } else {
       if (button(g, "STOP", 176, 4, 78, 30)) {
         mode = 1;

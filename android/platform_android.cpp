@@ -7,7 +7,7 @@
 #include "pyxora.hpp"
 int pyxora_main();
 static JNIEnv* g_env; static jobject g_obj;
-static jmethodID g_setup, g_frame, g_setVol, g_readFile, g_writeFile, g_playSound;
+static jmethodID g_setup, g_frame, g_setVol, g_readFile, g_writeFile, g_playSound, g_exportFile;
 static std::string g_dataDir;
 static jintArray g_buf;
 static std::atomic<int> g_quit{0}, g_volInit{-1};
@@ -115,6 +115,21 @@ class AndroidPlatform : public Platform {
     g_env->DeleteLocalRef(js);
     return ok != 0;
   }
+  bool writeExport(const std::string& name, const std::vector<uint8_t>& data) override {
+    if (g_env && g_obj && g_exportFile) {
+      jstring js = g_env->NewStringUTF(name.c_str());
+      jbyteArray arr = g_env->NewByteArray((jsize)data.size());
+      if (!arr) { g_env->DeleteLocalRef(js); return false; }
+      if (!data.empty())
+        g_env->SetByteArrayRegion(arr, 0, (jsize)data.size(), reinterpret_cast<const jbyte*>(data.data()));
+      jboolean ok = g_env->CallBooleanMethod(g_obj, g_exportFile, js, arr);
+      g_env->DeleteLocalRef(arr);
+      g_env->DeleteLocalRef(js);
+      if (ok) return true;
+    }
+    std::string d = g_dataDir.empty() ? "." : g_dataDir;
+    return writeFile(d + "/" + name, data);
+  }
   std::string dataDir() const override { return g_dataDir.empty() ? "." : g_dataDir; }
   void playAudio(const Sound& s, float volume) override {
     if (!g_env || !g_obj || !g_playSound || s.pcm.empty()) return;
@@ -144,6 +159,7 @@ JNIEXPORT void JNICALL Java_com_virtix_pyxora_PyxoraActivity_nativeRun(JNIEnv* e
   g_setVol = e->GetMethodID(k, "setVolCursor", "(Z)V");
   g_readFile = e->GetMethodID(k, "readFile", "(Ljava/lang/String;)[B");
   g_writeFile = e->GetMethodID(k, "writeFile", "(Ljava/lang/String;[B)Z");
+  g_exportFile = e->GetMethodID(k, "exportFile", "(Ljava/lang/String;[B)Z");
   g_playSound = e->GetMethodID(k, "playSound", "([BIIF)V");
   jmethodID getVol = e->GetMethodID(k, "getVolCursor", "()Z");
   if (getVol) g_volInit = e->CallBooleanMethod(o, getVol) ? 1 : 0;

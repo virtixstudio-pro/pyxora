@@ -1,10 +1,16 @@
 // Copyright (c) 2026 VIRTIX STUDIO. Tous droits réservés.
 package com.virtix.pyxora;
 import android.app.Activity;
+import android.content.ContentValues;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.*;
 import android.media.*;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.view.*;
 import java.io.*;
 public class PyxoraActivity extends Activity implements SurfaceHolder.Callback {
@@ -22,6 +28,9 @@ public class PyxoraActivity extends Activity implements SurfaceHolder.Callback {
     super.onCreate(b);
     prefs = getSharedPreferences("pyxora", MODE_PRIVATE);
     volCursor = prefs.getBoolean("vol_cursor", true);
+    if (Build.VERSION.SDK_INT < 29 &&
+        checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
+      requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1);
     sv = new SurfaceView(this); setContentView(sv);
     holder = sv.getHolder(); holder.addCallback(this);
     sv.setOnTouchListener((v, e) -> {
@@ -79,6 +88,44 @@ public class PyxoraActivity extends Activity implements SurfaceHolder.Callback {
       if (!f.isAbsolute()) f = new File(getFilesDir(), name);
       File parent = f.getParentFile();
       if (parent != null) parent.mkdirs();
+      FileOutputStream out = new FileOutputStream(f);
+      try { out.write(data); } finally { out.close(); }
+      return true;
+    } catch (Exception ex) {
+      return false;
+    }
+  }
+  String mimeType(String name) {
+    String l = name.toLowerCase();
+    if (l.endsWith(".apk")) return "application/vnd.android.package-archive";
+    if (l.endsWith(".txt")) return "text/plain";
+    return "application/octet-stream";
+  }
+  static class DownloadSaver {
+    static boolean save(Activity a, String name, String mime, byte[] data) throws Exception {
+      ContentValues v = new ContentValues();
+      v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+      v.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+      v.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+      Uri uri = a.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
+      if (uri == null) return false;
+      OutputStream out = a.getContentResolver().openOutputStream(uri);
+      if (out == null) return false;
+      try { out.write(data); } finally { out.close(); }
+      return true;
+    }
+  }
+  boolean exportFile(String name, byte[] data) {
+    try {
+      if (Build.VERSION.SDK_INT >= 29) return DownloadSaver.save(this, name, mimeType(name), data);
+      File dir;
+      if (checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED)
+        dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+      else
+        dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+      if (dir == null) return false;
+      dir.mkdirs();
+      File f = new File(dir, name);
       FileOutputStream out = new FileOutputStream(f);
       try { out.write(data); } finally { out.close(); }
       return true;

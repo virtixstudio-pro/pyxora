@@ -21,6 +21,7 @@ pyxora_app(editor editor.cpp)
 pyxora_app(platformer examples/platformer.cpp)
 pyxora_app(shooter examples/shooter.cpp)
 pyxora_app(puzzle examples/puzzle.cpp)
+pyxora_app(player player.cpp)
 
 foreach(name platformer shooter puzzle)
   add_custom_command(TARGET ${name} POST_BUILD
@@ -38,3 +39,8 @@ target_include_directories(test_phase2 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(test_phase2 PRIVATE PYXORA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(test_phase2 PRIVATE -Wall -Wextra)
 add_test(NAME phase2 COMMAND test_phase2)
+
+add_executable(test_export tests/test_export.cpp)
+target_include_directories(test_export PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_export PRIVATE -Wall -Wextra)
+add_test(NAME export COMMAND test_export)

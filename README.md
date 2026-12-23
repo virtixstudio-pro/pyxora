@@ -55,6 +55,26 @@ la scène (croix tactile ou flèches), `SAUVER` et `CHARGER` utilisent `project.
 le dossier de données de l'application. Tout se pilote au doigt ou avec le curseur volume
 (Vol+/Vol- pour parcourir, appui long sur Vol+ pour valider).
 
+### Exports
+Dans les modes `SPRITES` et `SCENE`, trois boutons exportent le projet courant :
+- `GPX` : `export.gpxg` pour la VM GPX (scène 256x176 centrée dans 320x180, déplacement,
+  collisions, collecte et écran de victoire).
+- `PSP` : `EBOOT.PBP` (ELF MIPS32, PARAM.SFO, framebuffer 480x272 en VRAM, manette)
+  pour PPSSPP.
+- `APK` : kit `game.pyx`, `export_apk.sh` et `LISEZMOI_APK.txt`. L'application ne
+  compile pas d'APK elle-même ; le script appelle le dépôt Pyxora pour construire un
+  APK jouable avec `player.cpp`.
+
+Sur Android, les exports sont écrits dans `Download` (MediaStore sur Android 10 et
+plus), avec repli dans le dossier de données de l'application. Sur X11 ils sont écrits
+dans le dossier courant.
+
+Export APK en ligne de commande, depuis le dépôt :
+
+    bash android/export.sh project.pyx game.apk
+
+Le projet doit contenir un joueur (sprite 0) ; les objets non solides sont à collecter.
+
 ## Exemple minimal
 ```cpp
 #include "pyxora.hpp"
@@ -94,8 +114,10 @@ Exemples complets :
 ## Architecture
 - `pyxora.hpp` : maths, canvas, PNG, sprites, entités, tilemap, caméra, particules, tweens, texte, entrées, boucle, API `Pyxora`
 - `pyxora_ui.hpp` : panneaux, boutons, curseurs et focus volume
+- `pyxora_export.hpp` : parseur `.pyx`, assembleur GPX, assembleur MIPS/ELF/PBP, SFO et kit APK
+- `player.cpp` : lecteur autonome embarqué dans un APK exporté
 - `platform_x11.cpp` : fenêtre, entrées et affichage X11
-- `android/` : activité Java, backend JNI, script de construction de l'APK
+- `android/` : activité Java, backend JNI, script de construction de l'APK, `export.sh`
 - `examples/` : trois jeux d'exemple
 - `assets/` : images PNG et sons WAV
 - `third_party/` : `stb_image.h` (licence MIT, voir `THIRD_PARTY.md`)
@@ -107,7 +129,9 @@ Exemples complets :
 - Tilemap à un seul calque, sans parallaxe ni tuiles animées
 - La caméra s'applique aux entités, tilemaps, feuilles de sprites et particules, pas aux primitives de dessin directes
 - Une sauvegarde `save.pyx` par application pour les entiers, et `project.pyx` pour l'éditeur
-- L'APK Android n'a pas encore été validé sur un téléphone physique
+- Export GPX limité à un joueur, des objets solides et des objets à collecter, sans animation ni son
+- Export PSP/PPSSPP validé par structure ELF/PBP/SFO et exécution dans un interpréteur MIPS de test avec appels HLE simulés, pas dans PPSSPP réel
+- L'APK Android et l'APK de jeu exporté n'ont pas encore été validés sur un téléphone physique
 
 ## Licence
 Tous droits réservés. Voir `LICENSE`.
