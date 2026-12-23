@@ -431,7 +431,7 @@ int main() {
       g.text(474, 14, "A/B/Z + JOYSTICK", theme().discret, 1);
       g.text(580, 12, "PIECES " + std::to_string(game25.coinsGot) + "/" + std::to_string(game25.coinsTotal),
              colors::yellow, 2);
-      g.text(724, 12, "VIES " + std::to_string(game25.hearts), rgb(244, 108, 98), 2);
+      g.text(724, 12, "VIES " + std::to_string(game25.hearts) + "/3", rgb(244, 108, 98), 2);
       g.text(808, 12, "SCORE " + std::to_string(game25.score), theme().texte, 2);
     }
 
@@ -730,6 +730,7 @@ int main() {
       if (ev & g25::EvAttack) g.play(s25Slash, 0.55f);
       if (ev & g25::EvDash) g.play(s25Dash, 0.5f);
       if (ev & g25::EvCoin) g.play(sPick, 0.55f);
+      if (ev & g25::EvHeal) g.play(sPick, 0.55f);
       if (ev & g25::EvHit) g.play(s25Hit, 0.6f);
       if (ev & g25::EvEnemy) g.play(s25Enemy, 0.55f);
       if (ev & g25::EvCrate) g.play(s25Crate, 0.55f);

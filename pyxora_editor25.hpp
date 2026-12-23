@@ -1,6 +1,6 @@
 // Copyright (c) 2026 VIRTIX STUDIO. Tous droits réservés.
-// Panneau d'édition 2.5D réutilisable : palette de tuiles, objets, hauteur,
-// historique d'annulation et viewport isométrique cliquable.
+// Panneau d'édition 2.5D réutilisable : palette de tuiles et d'objets, hauteur,
+// taille de grille, validation, historique d'annulation et viewport cliquable.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -15,7 +15,7 @@ namespace ed25 {
 
 constexpr float PANEL_Y = 44.f;
 constexpr float VIEW_X = 186.f, VIEW_Y = 48.f, VIEW_W = 520.f, VIEW_H = 462.f;
-constexpr int TILE_KINDS = 5, OBJ_TYPES = 5, ERASER = 10;
+constexpr int TILE_KINDS = 6, OBJ_TYPES = 7, ERASER = 20;
 
 inline void panelBox(Pyxora& g, float x, float y, float w, float h, const std::string& title) {
   roundRect(g, x + 3, y + 5, w, h, 12, rgb(5, 6, 9));
@@ -51,7 +51,7 @@ inline std::string shortName(const std::string& s, size_t maxChars) {
 
 struct Editor25 {
   g25::Scene scene;
-  int tool = 0;       // 0..4 tuiles, 5..9 objets, 10 gomme objet
+  int tool = 0;       // 0..5 tuiles, 6..12 objets, ERASER gomme objet
   int brushH = 0;
   int hoverC = -1, hoverR = -1;
   std::string status;
@@ -79,7 +79,15 @@ struct Editor25 {
     setScene(g25::makeStarterScene());
     tool = 0;
     brushH = 0;
-    setStatus("NOUVEAU NIVEAU");
+    setStatus("MODELE CHARGE");
+  }
+
+  void resetBlank(int size = 0) {
+    int n = size > 0 ? size : std::min(scene.cols, scene.rows);
+    setScene(g25::makeBlankScene(n, n));
+    tool = 6;
+    brushH = 0;
+    setStatus("NOUVEAU NIVEAU VIDE");
   }
 
   void pushUndo() {
@@ -95,6 +103,15 @@ struct Editor25 {
     scene = undo.back();
     undo.pop_back();
     setStatus("ANNULE");
+    return true;
+  }
+
+  bool resizeScene(int n) {
+    if (n < 6 || n > g25::MAX_COLS) return false;
+    if (n == scene.cols && n == scene.rows) return false;
+    pushUndo();
+    scene = scene.resized(n, n);
+    setStatus("TAILLE " + std::to_string(n) + "X" + std::to_string(n));
     return true;
   }
 
@@ -140,6 +157,9 @@ struct Editor25 {
       scene = g25::makeStarterScene();
       undo.clear();
     }
+    bool validTool = (tool >= 0 && tool < TILE_KINDS) ||
+                     (tool >= 6 && tool < 6 + OBJ_TYPES) || tool == ERASER;
+    if (!validTool) tool = 0;
     view = g25::viewInRect(scene, VIEW_X, VIEW_Y, VIEW_W, VIEW_H, 10.f);
     const float mx = g.mouseX(), my = g.mouseY();
     bool inView = mx >= VIEW_X && mx <= VIEW_X + VIEW_W && my >= VIEW_Y && my <= VIEW_Y + VIEW_H;
@@ -160,10 +180,10 @@ struct Editor25 {
             if (!strokeLeft) { strokeLeft = true; pushUndo(); }
             scene.setTile(hoverC, hoverR, tool, h);
           }
-        } else if (tool >= 5 && tool < 5 + OBJ_TYPES) {
+        } else if (tool >= 6 && tool < 6 + OBJ_TYPES) {
           if (g.click()) {
             strokeLeft = true;
-            placeObject(tool - 5, hoverC, hoverR, true);
+            placeObject(tool - 6, hoverC, hoverR, true);
           }
         } else if (tool == ERASER) {
           if (g.click()) {
@@ -197,71 +217,86 @@ struct Editor25 {
     // -------------------------------------------------------- panneau tuiles
     panelBox(g, 8, PANEL_Y, 164, 488, "TUILES");
     for (int i = 0; i < TILE_KINDS; ++i) {
-      Rect r{14, 84 + i * 36.f, 152, 32};
+      Rect r{14, 82 + i * 33.f, 152, 30};
       bool sel = tool == i;
       bool hov = r.contains(mx, my);
       roundRect(g, r.x, r.y, r.w, r.h, 6,
                 sel ? theme().accent : hov ? rgb(44, 48, 68) : rgb(35, 38, 54));
       Color top = g25::tileTopColor(i);
-      g.rect(r.x + 7, r.y + 6, 20, 20, g25::shade(top, 0.7f));
-      g.rect(r.x + 7, r.y + 6, 20, 11, top);
-      g.text(r.x + 38, r.y + 9, g25::tileName(i), theme().texte, 2);
+      g.rect(r.x + 7, r.y + 5, 20, 20, g25::shade(top, 0.7f));
+      g.rect(r.x + 7, r.y + 5, 20, 11, top);
+      g.text(r.x + 38, r.y + 8, g25::tileName(i), theme().texte, 2);
       bool vol = focusBox(g, r, sel);
       if ((hov && g.click()) || (vol && focus().valide)) {
         tool = i;
         setStatus(std::string("TUILE ") + g25::tileName(i));
       }
     }
-    g.text(18, 274, "HAUTEUR", theme().discret, 2);
-    if (button(g, "BAS", 14, 298, 70, 30)) brushH = std::max(0, brushH - 1);
-    if (button(g, "HAUT", 94, 298, 70, 30)) brushH = std::min(g25::MAX_H, brushH + 1);
-    g.text(18, 338, "H = " + std::to_string(brushH), theme().texte, 2);
-    g.text(18, 366, "EAU ET LAVE", theme().discret, 1);
-    g.text(18, 380, "RESTENT H = 0", theme().discret, 1);
-    g.text(18, 416, "ALT 0 A 6", theme().discret, 1);
-    g.text(18, 440, "MONTER = +1", theme().discret, 1);
-    if (button(g, "NOUVEAU", 14, 488, 152, 32)) resetStarter();
+    g.text(16, 284, "HAUTEUR " + std::to_string(brushH), theme().discret, 2);
+    if (button(g, "BAS", 14, 302, 70, 28)) brushH = std::max(0, brushH - 1);
+    if (button(g, "HAUT", 94, 302, 70, 28)) brushH = std::min(g25::MAX_H, brushH + 1);
+    g.text(16, 336, "EAU LAVE: H=0", rgb(150, 158, 178), 1);
+    g.text(16, 356, "TAILLE " + std::to_string(scene.cols) + "X" + std::to_string(scene.rows),
+           theme().discret, 2);
+    const int sizes[4] = {8, 12, 16, 24};
+    for (int i = 0; i < 4; ++i) {
+      float bx = (i % 2) ? 92.f : 14.f;
+      float by = (i < 2) ? 378.f : 408.f;
+      bool cur = scene.cols == sizes[i] && scene.rows == sizes[i];
+      if (button(g, std::to_string(sizes[i]), bx, by, 70, 26)) {
+        resizeScene(sizes[i]);
+      }
+      if (cur) g.rect(bx, by + 26, 70, 2, theme().accent);
+    }
+    if (button(g, "VIDE", 14, 448, 152, 28)) resetBlank();
+    if (button(g, "MODELE", 14, 480, 152, 28)) resetStarter();
 
     // -------------------------------------------------------- panneau objets
     panelBox(g, 720, PANEL_Y, 232, 488, "OBJETS");
     for (int i = 0; i < OBJ_TYPES; ++i) {
-      Rect r{728, 84 + i * 36.f, 216, 32};
-      bool sel = tool == 5 + i;
+      Rect r{728, 80 + i * 31.f, 216, 29};
+      bool sel = tool == 6 + i;
       bool hov = r.contains(mx, my);
       roundRect(g, r.x, r.y, r.w, r.h, 6,
                 sel ? theme().accent : hov ? rgb(44, 48, 68) : rgb(35, 38, 54));
-      g.rect(r.x + 8, r.y + 6, 20, 20, g25::shade(g25::objColor(i), 0.62f));
-      g.rect(r.x + 11, r.y + 9, 14, 14, g25::objColor(i));
-      g.text(r.x + 42, r.y + 9, g25::objName(i), theme().texte, 2);
+      g.rect(r.x + 8, r.y + 5, 19, 19, g25::shade(g25::objColor(i), 0.62f));
+      g.rect(r.x + 11, r.y + 8, 13, 13, g25::objColor(i));
+      g.text(r.x + 42, r.y + 8, g25::objName(i), theme().texte, 2);
       bool vol = focusBox(g, r, sel);
       if ((hov && g.click()) || (vol && focus().valide)) {
-        tool = 5 + i;
+        tool = 6 + i;
         setStatus(std::string("OBJET ") + g25::objName(i));
       }
     }
-    if (button(g, "GOMME", 728, 272, 104, 30)) {
+    if (button(g, "GOMME", 728, 302, 104, 28)) {
       tool = ERASER;
       setStatus("GOMME OBJET");
     }
-    if (button(g, "ANNULER", 838, 272, 106, 30)) undoLast();
-    if (tool == ERASER) g.rect(728, 304, 104, 2, theme().accent);
+    if (button(g, "ANNULER", 838, 302, 106, 28)) undoLast();
+    if (tool == ERASER) g.rect(728, 332, 104, 2, theme().accent);
 
     std::string toolLabel = tool < TILE_KINDS ? g25::tileName(tool)
-                           : tool < 5 + OBJ_TYPES ? g25::objName(tool - 5)
-                                                  : "EFFACER";
-    g.text(736, 320, "OUTIL " + toolLabel, theme().discret, 2);
-    g.text(736, 350, shortName(scene.name, 16), theme().texte, 2);
+                           : tool >= 6 && tool < 6 + OBJ_TYPES ? g25::objName(tool - 6)
+                                                               : "EFFACER";
+    g.text(732, 342, "OUTIL " + toolLabel, theme().discret, 2);
+    g.text(732, 364, shortName(scene.name, 16), theme().texte, 2);
     if (hoverC >= 0)
-      g.text(736, 376, "CASE " + std::to_string(hoverC) + "," + std::to_string(hoverR) +
+      g.text(732, 386, "CASE " + std::to_string(hoverC) + "," + std::to_string(hoverR) +
                            " H" + std::to_string(scene.heightAt(hoverC, hoverR)), theme().discret, 2);
     else
-      g.text(736, 376, "CASE --", theme().discret, 2);
-    g.text(736, 400, "PIECES " + std::to_string(scene.count(g25::Coin)), theme().texte, 2);
-    g.text(736, 422, "SLIMES " + std::to_string(scene.count(g25::Slime)), theme().texte, 2);
-    g.text(736, 444, "CAISSES " + std::to_string(scene.count(g25::Crate)), theme().texte, 2);
-    g.text(736, 466, "DEPART " + std::string(scene.count(g25::Spawn) > 0 ? "OUI" : "NON"), theme().texte, 2);
-    g.text(736, 494, "CLIC GAUCHE: POSER", theme().discret, 1);
-    g.text(736, 510, "CLIC DROIT: EFFACER", theme().discret, 1);
+      g.text(732, 386, "CASE --", theme().discret, 2);
+    g.text(732, 408, "PIECES " + std::to_string(scene.count(g25::Coin)) +
+                         " COEURS " + std::to_string(scene.count(g25::Heart)), theme().texte, 2);
+    g.text(732, 430, "SLIMES " + std::to_string(scene.count(g25::Slime)) +
+                         " PICS " + std::to_string(scene.count(g25::Spike)), theme().texte, 2);
+    g25::SceneCheck ck = g25::validateScene(scene);
+    g.text(732, 452, ck.message, ck.ok ? rgb(120, 220, 150) : colors::red, 2);
+    g.text(732, 478, "CAISSES " + std::to_string(scene.count(g25::Crate)) +
+                         " DEPART " + (scene.count(g25::Spawn) > 0 ? "OUI" : "NON") +
+                         " SORTIE " + (scene.count(g25::Goal) > 0 ? "OUI" : "NON"),
+           theme().discret, 1);
+    g.text(732, 496, "CLIC GAUCHE: POSER", theme().discret, 1);
+    g.text(732, 512, "CLIC DROIT: EFFACER", theme().discret, 1);
   }
 };
 

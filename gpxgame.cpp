@@ -22,11 +22,12 @@ std::string truncateText(const std::string& s, size_t n) {
 
 void playEvents(Pyxora& g, uint32_t ev, const Sound& jump, const Sound& attack, const Sound& dash,
                 const Sound& coin, const Sound& hit, const Sound& enemy, const Sound& crate,
-                const Sound& win, const Sound& lose) {
+                const Sound& win, const Sound& lose, const Sound& heal) {
   if (ev & g25::EvJump) g.play(jump, 0.5f);
   if (ev & g25::EvAttack) g.play(attack, 0.55f);
   if (ev & g25::EvDash) g.play(dash, 0.5f);
   if (ev & g25::EvCoin) g.play(coin, 0.55f);
+  if (ev & g25::EvHeal) g.play(heal, 0.55f);
   if (ev & g25::EvHit) g.play(hit, 0.6f);
   if (ev & g25::EvEnemy) g.play(enemy, 0.55f);
   if (ev & g25::EvCrate) g.play(crate, 0.55f);
@@ -72,6 +73,7 @@ int main() {
   Sound sCrate = makeTone(150, 0.10f, 0.24f);
   Sound sWin = makeTone(990, 0.30f, 0.30f);
   Sound sLose = makeTone(130, 0.35f, 0.30f);
+  Sound sHeal = makeTone(700, 0.14f, 0.26f);
 
   auto startPlay = [&]() {
     if (!hasScene) return;
@@ -148,29 +150,39 @@ int main() {
       g.text(56, 122, "MAKER 2.5D", theme().accent, 2);
       g.text(56, 150, "CREER  EDITER  JOUER", theme().discret, 2);
 
-      if (button(g, "CREER UN JEU", 56, 192, 300, 48)) {
+      if (button(g, "CREER UN JEU", 56, 174, 300, 48)) {
+        ed.resetBlank(12);
+        current = ed.scene;
+        hasScene = true;
+        mode = Edit;
+        setStatus("");
+      }
+      if (button(g, "MODELE", 56, 228, 300, 48)) {
         ed.resetStarter();
         current = ed.scene;
         hasScene = true;
         mode = Edit;
         setStatus("");
       }
-      if (button(g, "CONTINUER", 56, 250, 300, 48)) {
+      if (button(g, "CONTINUER", 56, 282, 300, 48)) {
         if (hasScene) {
           ed.setScene(current);
           mode = Edit;
           setStatus("");
         }
       }
-      if (button(g, "JOUER", 56, 308, 300, 48)) {
+      if (button(g, "JOUER", 56, 336, 300, 48)) {
         if (hasScene) startPlay();
       }
-      if (button(g, "IMPORTER", 56, 366, 300, 48)) beginImport();
+      if (button(g, "IMPORTER", 56, 390, 300, 48)) beginImport();
 
-      g.text(56, 448, hasScene ? "PROJET: " + truncateText(current.name, 22) : "AUCUN PROJET OUVERT",
-             hasScene ? theme().texte : theme().discret, 2);
-      if (statusT > 0) g.text(56, 476, truncateText(status, 40), colors::yellow, 2);
-      g.text(56, 504, "A SAUT   B ATTAQUE   Z DASH", theme().discret, 2);
+      g25::SceneCheck homeCk = hasScene ? g25::validateScene(current) : g25::SceneCheck{false, ""};
+      g.text(56, 454, hasScene ? "PROJET: " + truncateText(current.name, 22) +
+                                     (homeCk.ok ? "" : "  !")
+             : "AUCUN PROJET OUVERT",
+             hasScene ? (homeCk.ok ? theme().texte : colors::yellow) : theme().discret, 2);
+      if (statusT > 0) g.text(56, 480, truncateText(status, 40), colors::yellow, 2);
+      g.text(56, 506, "A SAUT   B ATTAQUE   Z DASH", theme().discret, 2);
 
       // Carte d'apercu isometrique.
       roundRect(g, 422, 160, 500, 332, 16, rgb(5, 6, 9));
@@ -218,7 +230,7 @@ int main() {
       if (!game.won && !game.lost) {
         game.update(dt, g.axisX(), g.axisY(), g.actionPressed(0), g.actionPressed(1), g.actionPressed(2));
       }
-      playEvents(g, game.takeEvents(), sJump, sAttack, sDash, sCoin, sHit, sEnemy, sCrate, sWin, sLose);
+      playEvents(g, game.takeEvents(), sJump, sAttack, sDash, sCoin, sHit, sEnemy, sCrate, sWin, sLose, sHeal);
       g25::View25 view = g25::viewInRect(game.scene, 0, 38, W, H - 38, 14.f);
       g25::drawGame25(g, game, view);
 
@@ -232,7 +244,7 @@ int main() {
       g.text(92, 12, truncateText(game.scene.name, 16), theme().texte, 2);
       g.text(318, 12, "PIECES " + std::to_string(game.coinsGot) + "/" + std::to_string(game.coinsTotal),
              colors::yellow, 2);
-      g.text(548, 12, "VIES " + std::to_string(game.hearts), rgb(244, 108, 98), 2);
+      g.text(548, 12, "VIES " + std::to_string(game.hearts) + "/3", rgb(244, 108, 98), 2);
       g.text(690, 12, "SCORE " + std::to_string(game.score), theme().texte, 2);
       g.text(12, 46, game.objective(), rgb(190, 206, 234), 2);
       g.text(W - 292, 516, "A SAUT  B ATTAQUE  Z DASH", rgb(190, 206, 234), 1);

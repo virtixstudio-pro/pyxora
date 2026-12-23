@@ -16,10 +16,10 @@ namespace pyx {
 namespace g25 {
 
 constexpr int MAX_COLS = 32, MAX_ROWS = 32, MAX_H = 6;
-constexpr int TILE_COUNT = 5, OBJ_COUNT = 5;
+constexpr int TILE_COUNT = 6, OBJ_COUNT = 7;
 
-enum TileKind { Grass = 0, Stone = 1, Wood = 2, Water = 3, Lava = 4 };
-enum ObjType { Spawn = 0, Coin = 1, Slime = 2, Crate = 3, Goal = 4 };
+enum TileKind { Grass = 0, Stone = 1, Wood = 2, Water = 3, Lava = 4, Wall = 5 };
+enum ObjType { Spawn = 0, Coin = 1, Slime = 2, Crate = 3, Goal = 4, Heart = 5, Spike = 6 };
 
 inline const char* tileName(int k) {
   switch (k) {
@@ -28,6 +28,7 @@ inline const char* tileName(int k) {
     case Wood: return "BOIS";
     case Water: return "EAU";
     case Lava: return "LAVE";
+    case Wall: return "MUR";
     default: return "?";
   }
 }
@@ -39,6 +40,8 @@ inline const char* objName(int t) {
     case Slime: return "SLIME";
     case Crate: return "CAISSE";
     case Goal: return "SORTIE";
+    case Heart: return "COEUR";
+    case Spike: return "PIC";
     default: return "?";
   }
 }
@@ -89,7 +92,19 @@ struct Scene {
   bool walkable(int c, int r) const {
     if (!inside(c, r)) return false;
     int k = kindAt(c, r);
-    return k != Water && k != Lava;
+    return k != Water && k != Lava && k != Wall;
+  }
+  // Copie en conservant le contenu dans la zone commune.
+  Scene resized(int nc, int nr) const {
+    Scene out;
+    out.name = name;
+    out.resize(nc, nr);
+    int cc = std::min(cols, out.cols), rr = std::min(rows, out.rows);
+    for (int r = 0; r < rr; ++r)
+      for (int c = 0; c < cc; ++c) out.setTile(c, r, kindAt(c, r), heightAt(c, r));
+    for (const auto& o : objs)
+      if (o.x < float(out.cols) && o.y < float(out.rows)) out.addObj(o.type, o.x, o.y);
+    return out;
   }
 };
 
@@ -134,6 +149,28 @@ inline Scene makeStarterScene() {
   s.addObj(Crate, 6.5f, 6.5f);
   s.addObj(Crate, 10.5f, 7.5f);
   s.addObj(Goal, 10.5f, 1.5f);
+  // Mur, coeur et pics pour montrer les mecanismes.
+  s.setTile(4, 4, Wall, 0);
+  s.setTile(4, 5, Wall, 0);
+  s.addObj(Heart, 2.5f, 6.5f);
+  s.addObj(Spike, 6.5f, 8.5f);
+  return s;
+}
+
+inline Scene makeBlankScene(int c = 12, int r = 12) {
+  Scene s;
+  s.name = "MON JEU";
+  c = std::clamp(c, 4, MAX_COLS);
+  r = std::clamp(r, 4, MAX_ROWS);
+  s.resize(c, r, Grass, 0);
+  s.addObj(Spawn, 1.5f, float(r) - 1.5f);
+  s.addObj(Goal, float(c) - 1.5f, 1.5f);
+  int midR = r / 2;
+  s.addObj(Coin, float(c) / 2.f, float(midR) + 0.5f);
+  s.addObj(Coin, float(c) / 2.f - 1.5f, float(midR) - 0.5f);
+  s.addObj(Coin, float(c) / 2.f + 1.5f, float(midR) + 1.5f);
+  s.setTile(c / 2, midR, Stone, 0);
+  s.addObj(Slime, float(c) - 3.5f, float(r) / 2.f);
   return s;
 }
 
@@ -154,7 +191,7 @@ inline std::string cleanName(const std::string& n) {
 
 inline std::string serialize(const Scene& s) {
   std::ostringstream o;
-  o << "GPX25 1\n";
+  o << "GPX25 2\n";
   o << "NAME " << cleanName(s.name) << "\n";
   o << "SIZE " << s.cols << " " << s.rows << "\n";
   for (int r = 0; r < s.rows; ++r)
@@ -174,7 +211,10 @@ inline bool parse(const std::string& text, Scene& out) {
   std::string line;
   if (!std::getline(in, line)) return false;
   if (!line.empty() && line.back() == '\r') line.pop_back();
-  if (line != "GPX25 1") return false;
+  int version = 0;
+  if (line == "GPX25 1") version = 1;
+  else if (line == "GPX25 2") version = 2;
+  else return false;
   Scene tmp;
   bool sizeSet = false, ended = false;
   int objs = 0;
@@ -196,13 +236,15 @@ inline bool parse(const std::string& text, Scene& out) {
     } else if (tag == "T") {
       int c = 0, r = 0, k = 0, h = 0;
       if (!sizeSet || !(ls >> c >> r >> k >> h)) return false;
-      if (!tmp.inside(c, r) || k < 0 || k >= TILE_COUNT || h < 0 || h > MAX_H) return false;
+      int maxK = version >= 2 ? TILE_COUNT : 5;
+      if (!tmp.inside(c, r) || k < 0 || k >= maxK || h < 0 || h > MAX_H) return false;
       tmp.setTile(c, r, k, h);
     } else if (tag == "OBJ") {
       int type = 0;
       float x = 0, y = 0;
       if (!sizeSet || !(ls >> type >> x >> y)) return false;
-      if (type < 0 || type >= OBJ_COUNT || !std::isfinite(x) || !std::isfinite(y)) return false;
+      int maxT = version >= 2 ? OBJ_COUNT : 5;
+      if (type < 0 || type >= maxT || !std::isfinite(x) || !std::isfinite(y)) return false;
       if (x < 0 || x > float(tmp.cols) || y < 0 || y > float(tmp.rows)) return false;
       if (++objs > 2000) return false;
       tmp.addObj(type, x, y);
@@ -262,6 +304,7 @@ inline Color tileTopColor(int kind) {
     case Wood: return rgb(176, 126, 78);
     case Water: return rgb(54, 136, 220);
     case Lava: return rgb(232, 92, 48);
+    case Wall: return rgb(92, 100, 124);
     default: return rgb(104, 178, 86);
   }
 }
@@ -273,6 +316,8 @@ inline Color objColor(int type) {
     case Slime: return rgb(214, 82, 154);
     case Crate: return rgb(190, 134, 74);
     case Goal: return rgb(72, 214, 228);
+    case Heart: return rgb(240, 92, 120);
+    case Spike: return rgb(198, 206, 222);
     default: return colors::white;
   }
 }
@@ -292,6 +337,7 @@ inline void drawTile(Pyxora& g, const Scene& s, int c, int r, const View25& v) {
     Color sideL = shade(top, 0.76f, -4);
     if (kind == Water) { sideR = rgb(28, 92, 166); sideL = rgb(38, 112, 192); }
     else if (kind == Lava) { sideR = rgb(146, 42, 24); sideL = rgb(190, 62, 30); }
+    else if (kind == Wall) { sideR = rgb(48, 54, 74); sideL = rgb(68, 74, 98); }
     quad(g, b, cc, c0, b0, sideR);
     quad(g, d, cc, c0, d0, sideL);
     // Arête lumineuse sur le dessus.
@@ -321,6 +367,12 @@ inline void drawTile(Pyxora& g, const Scene& s, int c, int r, const View25& v) {
   } else if (kind == Lava) {
     g.line(e0.x - 10 * sc, e0.y - 1 * sc, e0.x - 2 * sc, e0.y + 2 * sc, rgb(255, 196, 72, 190));
     g.line(e0.x + 2 * sc, e0.y + 1 * sc, e0.x + 11 * sc, e0.y - 2 * sc, rgb(255, 160, 54, 150));
+  } else if (kind == Wall) {
+    // Briques sombres : obstacle infranchissable.
+    g.line(e0.x - 14 * sc, e0.y - 3 * sc, e0.x + 14 * sc, e0.y - 3 * sc, rgb(48, 54, 74, 190));
+    g.line(e0.x - 14 * sc, e0.y + 3 * sc, e0.x + 14 * sc, e0.y + 3 * sc, rgb(48, 54, 74, 160));
+    g.line(e0.x - 5 * sc, e0.y - 3 * sc, e0.x - 5 * sc, e0.y + 3 * sc, rgb(48, 54, 74, 150));
+    g.line(e0.x + 5 * sc, e0.y - 3 * sc, e0.x + 5 * sc, e0.y + 3 * sc, rgb(48, 54, 74, 150));
   }
   Color edge = rgb(8, 10, 18, 60);
   g.line(a.x, a.y, b.x, b.y, edge);
@@ -364,6 +416,33 @@ inline void drawCoin(Pyxora& g, const View25& v, float wx, float wy, float floor
   g.ellipse(p.x, p.y - 8 * s, 5.6f * s, 8.5f * s, rgb(250, 210, 54));
   g.ellipse(p.x, p.y - 8 * s, 2.2f * s, 4.2f * s, rgb(255, 242, 176));
   g.line(p.x - 1 * s, p.y - 14 * s, p.x - 1 * s, p.y - 3 * s, rgb(255, 248, 208, 200));
+}
+
+inline void drawHeart(Pyxora& g, const View25& v, float wx, float wy, float floorZ, float time, float phase) {
+  float bob = 0.34f + std::sin(time * 4.f + phase) * 0.06f;
+  drawShadow(g, v, wx, wy, floorZ, 7.f, 70);
+  P25 p = project(v, wx, wy, floorZ + bob);
+  float s = v.scale;
+  float cy = p.y - 8 * s;
+  g.ellipse(p.x - 4 * s, cy - 2 * s, 5.5f * s, 5.5f * s, rgb(208, 52, 86));
+  g.ellipse(p.x + 4 * s, cy - 2 * s, 5.5f * s, 5.5f * s, rgb(208, 52, 86));
+  g.tri(p.x - 9 * s, cy + 1 * s, p.x + 9 * s, cy + 1 * s, p.x, cy + 12 * s, rgb(208, 52, 86));
+  g.ellipse(p.x - 3.5f * s, cy - 2.5f * s, 3.6f * s, 3.6f * s, rgb(246, 96, 128));
+  g.ellipse(p.x + 3.5f * s, cy - 2.5f * s, 3.6f * s, 3.6f * s, rgb(246, 96, 128));
+  g.line(p.x - 4 * s, cy - 4 * s, p.x - 1 * s, cy - 4 * s, rgb(255, 196, 208, 210));
+}
+
+inline void drawSpike(Pyxora& g, const View25& v, float wx, float wy, float floorZ) {
+  drawShadow(g, v, wx, wy, floorZ, 12.f, 70);
+  float s = v.scale;
+  P25 base = project(v, wx, wy, floorZ + 0.04f);
+  for (int i = -1; i <= 1; ++i) {
+    P25 c = project(v, wx + float(i) * 0.18f, wy, floorZ);
+    P25 tip{c.x, c.y - 19 * s};
+    g.tri(c.x - 7 * s, c.y + 3 * s, c.x + 7 * s, c.y + 3 * s, tip.x, tip.y, rgb(176, 184, 204));
+    g.tri(c.x - 2 * s, c.y + 3 * s, c.x + 3 * s, c.y + 3 * s, tip.x, tip.y, rgb(226, 232, 246));
+  }
+  g.ellipse(base.x, base.y + 3 * s, 14 * s, 4 * s, rgb(76, 82, 102, 190));
 }
 
 inline void drawSlime(Pyxora& g, const View25& v, float wx, float wy, float floorZ, float time, float phase) {
@@ -482,7 +561,7 @@ inline void drawPlayerShape(Pyxora& g, const View25& v, float wx, float wy, floa
 // ---------------------------------------------------------- runtime 2.5D
 enum EventBits {
   EvJump = 1, EvAttack = 2, EvDash = 4, EvCoin = 8, EvHit = 16,
-  EvEnemy = 32, EvCrate = 64, EvWin = 128, EvLose = 256
+  EvEnemy = 32, EvCrate = 64, EvWin = 128, EvLose = 256, EvHeal = 512
 };
 
 struct Game25 {
@@ -569,6 +648,7 @@ struct Game25 {
     int c = int(std::floor(nx)), r = int(std::floor(ny));
     if (!scene.inside(c, r)) return false;
     int k = scene.kindAt(c, r);
+    if (k == Wall) return false;
     if ((k == Water || k == Lava) && jz < 0.30f) return false;
     int curH = scene.heightAt(int(std::floor(px)), int(std::floor(py)));
     int nh = scene.heightAt(c, r);
@@ -713,8 +793,7 @@ struct Game25 {
       bool ok = nx > 0.3f && ny > 0.3f && nx < float(scene.cols) - 0.3f && ny < float(scene.rows) - 0.3f;
       if (ok) {
         int c = int(std::floor(nx)), rr = int(std::floor(ny));
-        int k = scene.kindAt(c, rr);
-        if (k == Water || k == Lava) ok = false;
+        if (!scene.walkable(c, rr)) ok = false;
         if (std::abs(scene.heightAt(c, rr) - scene.heightAt(int(std::floor(r.ox)), int(std::floor(r.oy)))) > 1)
           ok = false;
         if (crateNear(nx, ny) >= 0) ok = false;
@@ -742,6 +821,13 @@ struct Game25 {
         ++coinsGot;
         score += 100;
         events |= EvCoin;
+      } else if (r.o.type == Heart && d2 < 0.55f * 0.55f && hearts < 3) {
+        r.active = false;
+        ++hearts;
+        score += 100;
+        events |= EvHeal;
+      } else if (r.o.type == Spike && d2 < 0.42f * 0.42f && jumpZ < 0.25f) {
+        if (invuln <= 0) hurt(r.o.x, r.o.y);
       } else if (r.o.type == Goal && d2 < 0.68f * 0.68f && coinsGot >= coinsTotal) {
         won = true;
         score += 500;
@@ -795,6 +881,29 @@ struct Game25 {
     return "EXPLORE";
   }
 };
+
+struct SceneCheck {
+  bool ok = false;
+  std::string message;
+};
+
+inline SceneCheck validateScene(const Scene& s) {
+  const Scene::Obj* spawn = nullptr;
+  const Scene::Obj* goal = nullptr;
+  for (const auto& o : s.objs) {
+    if (o.type == Spawn && !spawn) spawn = &o;
+    if (o.type == Goal && !goal) goal = &o;
+  }
+  if (!spawn) return {false, "MANQUE DEPART"};
+  if (!goal) return {false, "MANQUE SORTIE"};
+  if (!s.walkable(int(std::floor(spawn->x)), int(std::floor(spawn->y))))
+    return {false, "DEPART BLOQUE"};
+  if (!s.walkable(int(std::floor(goal->x)), int(std::floor(goal->y))))
+    return {false, "SORTIE BLOQUEE"};
+  if (spawn->x == goal->x && spawn->y == goal->y)
+    return {false, "DEPART SUR SORTIE"};
+  return {true, "NIVEAU JOUABLE"};
+}
 
 // ------------------------------------------------------------- picking iso
 inline bool pointInTri(float px, float py, const P25& a, const P25& b, const P25& c) {
@@ -872,6 +981,8 @@ inline void drawEditorScene(Pyxora& g, const Scene& s, const View25& v, float ti
         case Slime: drawSlime(g, v, o.x, o.y, fh, time, float(it.idx) * 1.3f); break;
         case Crate: drawCrate(g, v, o.x, o.y, fh); break;
         case Goal: drawGoal(g, v, o.x, o.y, fh, time); break;
+        case Heart: drawHeart(g, v, o.x, o.y, fh, time, float(it.idx) * 0.8f); break;
+        case Spike: drawSpike(g, v, o.x, o.y, fh); break;
         default: break;
       }
     }
@@ -922,6 +1033,8 @@ inline void drawGame25(Pyxora& g, const Game25& gm, const View25& v) {
         case Slime: drawSlime(g, v, rt.o.x, rt.o.y, fh, gm.time, rt.phase); break;
         case Crate: drawCrate(g, v, rt.o.x, rt.o.y, fh); break;
         case Goal: drawGoal(g, v, rt.o.x, rt.o.y, fh, gm.time); break;
+        case Heart: drawHeart(g, v, rt.o.x, rt.o.y, fh, gm.time, rt.phase); break;
+        case Spike: drawSpike(g, v, rt.o.x, rt.o.y, fh); break;
         default: break;
       }
     } else {

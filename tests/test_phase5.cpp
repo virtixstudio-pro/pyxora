@@ -68,9 +68,33 @@ void testSerialization() {
   CHECK(s.heightAt(1, 1) == 2);
   CHECK(s.kindAt(8, 7) == g25::Wood);
   CHECK(!s.walkable(8, 8));
+  CHECK(s.kindAt(4, 4) == g25::Wall && !s.walkable(4, 4));
+  CHECK(s.count(g25::Heart) == 1 && s.count(g25::Spike) == 1);
+  CHECK(g25::validateScene(s).ok);
+
+  g25::Scene blank = g25::makeBlankScene(12, 12);
+  CHECK(blank.count(g25::Spawn) == 1 && blank.count(g25::Goal) == 1);
+  CHECK(blank.count(g25::Coin) == 3 && blank.count(g25::Slime) == 1);
+  CHECK(blank.name == "MON JEU" && g25::validateScene(blank).ok);
+  g25::Scene empty;
+  empty.objs.clear();
+  CHECK(!g25::validateScene(empty).ok);
+  CHECK(g25::validateScene(empty).message == "MANQUE DEPART");
+  g25::Scene noGoal = blank;
+  noGoal.objs.erase(std::remove_if(noGoal.objs.begin(), noGoal.objs.end(),
+                                   [](const g25::Scene::Obj& o) { return o.type == g25::Goal; }),
+                    noGoal.objs.end());
+  CHECK(g25::validateScene(noGoal).message == "MANQUE SORTIE");
+  g25::Scene blocked = blank;
+  blocked.setTile(1, 10, g25::Wall, 0);
+  CHECK(g25::validateScene(blocked).message == "DEPART BLOQUE");
+  g25::Scene resized = s.resized(8, 8);
+  CHECK(resized.cols == 8 && resized.rows == 8);
+  CHECK(resized.kindAt(4, 4) == g25::Wall && resized.heightAt(1, 1) == 2);
+  for (const auto& o : resized.objs) CHECK(o.x < 8.f && o.y < 8.f);
 
   std::string text = g25::serialize(s);
-  CHECK(text.rfind("GPX25 1\n", 0) == 0);
+  CHECK(text.rfind("GPX25 2\n", 0) == 0);
   CHECK(text.find("END\n") != std::string::npos);
   g25::Scene r;
   CHECK(g25::parse(text, r));
@@ -96,12 +120,19 @@ void testSerialization() {
   CHECK(tr.objs.size() == 1 && tr.objs[0].type == g25::Coin);
   CHECK(near(tr.objs[0].x, 1.25f) && near(tr.objs[0].y, 0.75f));
 
-  g25::Scene bad;
-  CHECK(!g25::parse("GPX25 2\nSIZE 2 2\nEND\n", bad));
-  CHECK(!g25::parse("GPX25 1\nSIZE 2 2\nT 0 0 9 0\nEND\n", bad));
+  g25::Scene legacy, bad;
+  CHECK(g25::parse("GPX25 1\nSIZE 2 2\nT 0 0 4 0\nOBJ 4 1 1\nEND\n", legacy));
+  CHECK(legacy.kindAt(0, 0) == g25::Lava && legacy.count(g25::Goal) == 1);
+  CHECK(!g25::parse("GPX25 1\nSIZE 2 2\nT 0 0 5 0\nEND\n", bad));
+  CHECK(!g25::parse("GPX25 1\nSIZE 2 2\nOBJ 5 1 1\nEND\n", bad));
+  CHECK(g25::parse("GPX25 2\nSIZE 2 2\nT 0 0 5 0\nOBJ 6 1 1\nEND\n", legacy));
+  CHECK(legacy.kindAt(0, 0) == g25::Wall && legacy.count(g25::Spike) == 1);
+
+  CHECK(!g25::parse("GPX25 3\nSIZE 2 2\nEND\n", bad));
+  CHECK(!g25::parse("GPX25 2\nSIZE 2 2\nT 0 0 9 0\nEND\n", bad));
   CHECK(!g25::parse("GPX25 1\nSIZE 2 2\nT 0 0 0 9\nEND\n", bad));
   CHECK(!g25::parse("GPX25 1\nSIZE 2 2\nT 2 2 1 0\nEND\n", bad));
-  CHECK(!g25::parse("GPX25 1\nSIZE 2 2\nOBJ 7 1 1\nEND\n", bad));
+  CHECK(!g25::parse("GPX25 2\nSIZE 2 2\nOBJ 9 1 1\nEND\n", bad));
   CHECK(!g25::parse("GPX25 1\nSIZE 2 2\nOBJ 1 9 1\nEND\n", bad));
   CHECK(!g25::parse("GPX25 1\nSIZE 2 2\nOBJ 1 1\nEND\n", bad));
   CHECK(!g25::parse("GPX25 1\nSIZE 2 2\nT 0 0 0 0\n", bad));
@@ -312,6 +343,44 @@ void testGameplayFlow() {
   CHECK(gm.lost && gm.hearts == 0);
   CHECK((gm.takeEvents() & g25::EvLose) != 0);
   CHECK(gm.objective() == "PERDU");
+
+  // Mur infranchissable, meme en sautant.
+  g25::Scene walled;
+  walled.resize(4, 4);
+  walled.setTile(2, 1, g25::Wall, 0);
+  walled.addObj(g25::Spawn, 1.5f, 1.5f);
+  gm.reset(walled);
+  gm.update(dt, 0, 0, true, false, false);
+  gm.takeEvents();
+  for (int i = 0; i < 90; ++i) gm.update(dt, 0.70710678f, 0.70710678f, false, false, false);
+  CHECK(gm.px < 2.0f && gm.hearts == 3);
+
+  // Coeur : soigne un point de vie.
+  g25::Scene heal;
+  heal.resize(4, 4);
+  heal.addObj(g25::Spawn, 1.5f, 1.5f);
+  heal.addObj(g25::Heart, 1.6f, 1.5f);
+  gm.reset(heal);
+  gm.hearts = 2;
+  gm.update(dt, 0, 0, false, false, false);
+  CHECK(gm.hearts == 3 && gm.score == 100);
+  CHECK((gm.takeEvents() & g25::EvHeal) != 0);
+  CHECK(gm.slimesLeft() == 0);
+
+  // Pic : blesse au contact, sans tuer d'un coup.
+  g25::Scene spikes;
+  spikes.resize(4, 4);
+  spikes.addObj(g25::Spawn, 1.5f, 1.5f);
+  spikes.addObj(g25::Spike, 1.6f, 1.5f);
+  gm.reset(spikes);
+  gm.update(dt, 0, 0, false, false, false);
+  CHECK(gm.hearts == 2 && gm.invuln > 0.f);
+  CHECK((gm.takeEvents() & g25::EvHit) != 0);
+
+  // Niveau vide genere : jouable et objectif coherent.
+  gm.reset(g25::makeBlankScene(12, 12));
+  CHECK(gm.hasSpawn && gm.hasGoal && gm.coinsTotal == 3 && gm.slimesLeft() == 1);
+  CHECK(gm.objective().find("PIECES 0/3") != std::string::npos);
 }
 
 void testEditorOps() {
@@ -319,7 +388,7 @@ void testEditorOps() {
   g25::Scene s;
   s.resize(4, 4);
   ed.setScene(s);
-  ed.tool = ed25::TILE_KINDS + g25::Coin - 1;  // outil piece
+  ed.tool = 6 + g25::Coin;  // outil piece
   CHECK(ed.placeObject(g25::Coin, 2, 2, true));
   CHECK(ed.scene.count(g25::Coin) == 1);
   CHECK(!ed.placeObject(g25::Coin, 2, 2, true));
@@ -338,6 +407,21 @@ void testEditorOps() {
   CHECK(ed.undoLast());
   CHECK(ed.scene.objs.size() == 2);
   CHECK(!ed.eraseObjectsAt(3, 3, true));
+
+  ed.setScene(s);
+  ed.scene.setTile(2, 2, g25::Wall, 1);
+  ed.scene.addObj(g25::Coin, 2.5f, 2.5f);
+  CHECK(ed.resizeScene(8));
+  CHECK(ed.scene.cols == 8 && ed.scene.rows == 8);
+  CHECK(ed.scene.kindAt(2, 2) == g25::Wall && ed.scene.heightAt(2, 2) == 1);
+  CHECK(ed.scene.count(g25::Coin) == 1);
+  CHECK(ed.undoLast());
+  CHECK(ed.scene.cols == 4 && ed.scene.rows == 4);
+  ed.setScene(s);
+  ed.resetBlank();
+  CHECK(ed.scene.cols == 4 && ed.scene.rows == 4);
+  CHECK(ed.scene.count(g25::Spawn) == 1 && ed.scene.count(g25::Goal) == 1);
+  CHECK(g25::validateScene(ed.scene).ok);
 }
 
 }  // namespace

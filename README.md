@@ -19,7 +19,7 @@ joystick virtuel et boutons `A`, `B`, `Z`). Plateformes X11 et Android.
 - Entrées unifiées clavier et tactile : `axisX()`, `axisY()`, `action()`, `actionPressed()`, touches `E`, `P`, `R`
 - Croix directionnelle et deux boutons virtuels dessinés à l'écran (`touchControls()`)
 - Pad virtuel analogique façon PPSSPP (`touchPad()` / `g.touchPad(true)`) : joystick à gauche, trois boutons `A`, `B`, `Z` à droite, multi-touch par identifiant, repli souris sur bureau
-- Rendu 2.5D isométrique (`pyxora25.hpp`) : scène texte `.gpx25` autonome (grille jusqu'à 32x32, hauteurs 0 à 6, 5 tuiles, 5 objets), projection, picking, tri de profondeur, ombres, éditeur et gameplay (saut, attaque, dash, vies, pièces, slimes, caisses, eau/lave)
+- Rendu 2.5D isométrique (`pyxora25.hpp`) : scène texte `.gpx25` autonome (grille jusqu'à 32x32, hauteurs 0 à 6, 6 tuiles dont `MUR` infranchissable, 7 objets dont `COEUR` et `PIC`), projection, picking, tri de profondeur, ombres, éditeur et gameplay (saut, attaque, dash, vies, pièces, slimes, caisses, eau/lave, validation de niveau)
 - Import de fichiers sur Android via `requestImport()` / `pollImport()` (sélecteur système)
 - Particules (explosion ou cône directionnel), tweens, minuteurs (`Timer`)
 - Sons WAV ou tonalités générées, sauvegarde d'entiers, de flottants et de chaînes
@@ -79,32 +79,37 @@ pilote au doigt ou avec le curseur volume (Vol+/Vol- pour parcourir, appui long 
 pour valider).
 
 ### Mode 2.5D et GPX Game
-Dans `editor.cpp`, l'onglet `2.5D` ouvre un éditeur isométrique : palette de 5 tuiles
-(`HERBE`, `PIERRE`, `BOIS`, `EAU`, `LAVE`), hauteur de 0 à 6, 5 objets (`DEPART`,
-`PIECE`, `SLIME`, `CAISSE`, `SORTIE`), gomme, clic droit pour effacer, `ANNULER`,
-`NOUVEAU`, et vue isométrique cliquable. `SAUVER`/`CHARGER` utilisent
+Dans `editor.cpp`, l'onglet `2.5D` ouvre un éditeur isométrique : palette de 6 tuiles
+(`HERBE`, `PIERRE`, `BOIS`, `EAU`, `LAVE`, `MUR`), hauteur de 0 à 6, 7 objets (`DEPART`,
+`PIECE`, `SLIME`, `CAISSE`, `SORTIE`, `COEUR`, `PIC`), gomme, clic droit pour effacer,
+`ANNULER`, tailles 8x8, 12x12, 16x16 et 24x24, `VIDE` (nouveau niveau jouable avec
+départ, sortie, pièces et slime), `MODELE` (exemple), et vue isométrique cliquable. Le
+panneau affiche en permanence la validation (`NIVEAU JOUABLE`, `MANQUE DEPART`,
+`MANQUE SORTIE`, `DEPART BLOQUE`, `SORTIE BLOQUEE`). `SAUVER`/`CHARGER` utilisent
 `project25.gpx25` ; `EXPORT` écrit `niveau.gpx25` (dans `Download` sur Android) et
 `IMPORT` relit un `.gpx25` via le sélecteur de fichiers Android (ou `import.gpx25` sur
 bureau). `JOUER` lance le niveau avec joystick et `A` saut, `B` attaque, `Z` dash.
 
-L'application autonome `gpxgame.cpp` propose un accueil (`CREER UN JEU`, `CONTINUER`,
-`JOUER`, `IMPORTER`), le même éditeur 2.5D avec sauvegarde automatique et export, puis
-la partie avec HUD (pièces, vies, score), objectif, écran de victoire/défaite et pad
-virtuel `A/B/Z` + joystick.
+L'application autonome `gpxgame.cpp` propose un accueil (`CREER UN JEU` pour un niveau
+vide jouable, `MODELE`, `CONTINUER`, `JOUER`, `IMPORTER`), le même éditeur 2.5D avec
+sauvegarde automatique et export, puis la partie avec HUD (pièces, vies, score),
+objectif, écran de victoire/défaite et pad virtuel `A/B/Z` + joystick.
 
-Format `.gpx25` (texte, une instruction par ligne) :
+Format `.gpx25` (texte, une instruction par ligne, version 2 ; la version 1 reste lue) :
 
-    GPX25 1
+    GPX25 2
     NAME Mon niveau
     SIZE 12 12
     T col row kind height
     OBJ type x y
     END
 
-`kind` : 0 herbe, 1 pierre, 2 bois, 3 eau, 4 lave. `type` : 0 départ, 1 pièce, 2 slime,
-3 caisse, 4 sortie. Les coordonnées `OBJ` sont flottantes dans la grille. L'eau et la
-lave sont bloquantes à pied : on peut les franchir en sautant, mais y atterrir coûte une
-vie et renvoie au dernier point sûr. La sortie ne s'ouvre qu'après toutes les pièces.
+`kind` : 0 herbe, 1 pierre, 2 bois, 3 eau, 4 lave, 5 mur. `type` : 0 départ, 1 pièce,
+2 slime, 3 caisse, 4 sortie, 5 coeur, 6 pic. Les coordonnées `OBJ` sont flottantes dans
+la grille. L'eau, la lave et les murs sont bloquants à pied ; l'eau et la lave peuvent
+être franchies en sautant, mais y atterrir coûte une vie et renvoie au dernier point sûr.
+Un mur n'est jamais franchissable. Un coeur rend une vie (maximum 3), un pic blesse au
+contact. La sortie ne s'ouvre qu'après toutes les pièces.
 
 ### Exports
 Dans les modes `SPRITES` et `SCENE`, trois boutons exportent le projet courant :
@@ -195,7 +200,7 @@ Exemples complets :
 - La caméra s'applique aux entités, tilemaps, feuilles de sprites et particules, pas aux primitives de dessin directes
 - Une sauvegarde `save.pyx` par application (entiers, flottants, chaînes sans saut de ligne), et `project.pyx` pour l'éditeur
 - L'éditeur 2D reste limité à une scène 16x11 et 12 sprites ; les gros jeux se codent avec l'API C++
-- Le mode 2.5D est une grille à un seul niveau de hauteur par case (0 à 6), sans pentes ni diagonales de déplacement ; le pad virtuel et l'import Android n'ont pas été validés sur un téléphone physique
+- Le mode 2.5D est une grille à un seul niveau de hauteur par case (0 à 6), sans pentes ni diagonales de déplacement ; les niveaux carrés de l'éditeur sont limités aux tailles proposées (le format accepte jusqu'à 32x32), le nom du niveau n'est pas modifiable dans l'interface ; le pad virtuel et l'import Android n'ont pas été validés sur un téléphone physique
 - Le clavier physique et la manette Android ne sont pas encore testés sur un appareil réel
 - Export GPX limité à un joueur, des objets solides et des objets à collecter, sans animation ni son
 - Export PSP/PPSSPP validé par structure ELF/PBP/SFO et exécution dans un interpréteur MIPS de test avec appels HLE simulés, pas dans PPSSPP réel
