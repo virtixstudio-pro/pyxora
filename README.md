@@ -76,6 +76,8 @@ Export APK en ligne de commande, depuis le dépôt :
     bash android/export.sh project.pyx game.apk
 
 Le projet doit contenir un joueur (sprite 0) ; les objets non solides sont à collecter.
+L'APK de jeu s'affiche en plein écran sans barre de titre ; le score est en bas et le
+curseur volume (flèche) s'affiche en haut à gauche, masquable par un toucher.
 
 ## Exemple minimal
 ```cpp

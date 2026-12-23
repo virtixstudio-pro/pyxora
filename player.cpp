@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "pyxora_export.hpp"
+#include "pyxora_ui.hpp"
 
 using namespace pyx;
 
@@ -14,7 +15,7 @@ namespace {
 constexpr int W = 960, H = 540;
 constexpr int CELL = 32;
 constexpr int COLS = 16, ROWS = 11;
-constexpr float PLAYX = 224, PLAYY = 58;
+constexpr float PLAYX = 224, PLAYY = 94;
 
 void drawAsset(Pyxora& g, const pyx::exp::Asset& a, float x, float y, int sc) {
   for (int j = 0; j < pyx::exp::GW; ++j)
@@ -42,6 +43,7 @@ int main() {
 
   return g.run([&](Pyxora& g) {
     g.clear(rgb(10, 11, 16));
+    focusFrame(g);
     const float dt = g.dt();
     if (!valid) {
       g.rect(260, 220, 440, 100, rgb(30, 33, 46));
@@ -82,13 +84,11 @@ int main() {
       }
     }
 
-    g.rect(0, 0, W, 38, rgb(16, 18, 26));
-    g.rect(0, 37, W, 1, rgb(40, 44, 60));
-    g.text(14, 12, "PYXORA", rgb(236, 239, 246), 2);
-    g.text(270, 14, "FLECHES / CROIX", rgb(140, 147, 168), 1);
-    if (total > 0)
-      g.text(744, 12, "OBJETS " + std::to_string(score) + "/" + std::to_string(total),
-             rgb(236, 239, 246), 2);
+    if (total > 0) {
+      std::string scoreText = "OBJETS " + std::to_string(score) + "/" + std::to_string(total);
+      float tw = float(scoreText.size()) * 12.f;
+      g.text((W - tw) / 2, 486, scoreText, rgb(236, 239, 246), 2);
+    }
 
     g.rect(PLAYX - 4, PLAYY - 4, float(COLS * CELL) + 8, float(ROWS * CELL) + 8, rgb(28, 31, 44));
     g.rect(PLAYX, PLAYY, float(COLS * CELL), float(ROWS * CELL), rgb(16, 18, 30));
@@ -112,5 +112,6 @@ int main() {
       }
     }
     g.touchControls(true);
+    if (g.volumeCursor() && focus().shown) fleche(g, 16, 18);
   });
 }
