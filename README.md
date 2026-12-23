@@ -46,6 +46,8 @@ Le script `android/build.sh` compile la bibliothèque native, l'activité Java, 
     GAME=../examples/platformer.cpp bash build.sh
 
 Sortie : `android/out/pyxora.apk`. Sans `GAME`, l'APK contient l'éditeur `editor.cpp`.
+La signature utilise `pyxora.jks` du dossier personnel Termux (ou `PYXORA_KS`) pour
+rester compatible avec les mises à jour de l'application installée.
 
 ### Éditeur visuel
 `editor.cpp` s'ouvre sur l'éditeur de sprites (grille 16x16, palette, contenu, aperçu).

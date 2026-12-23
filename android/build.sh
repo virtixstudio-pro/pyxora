@@ -48,8 +48,16 @@ javac --release 8 -cp "$ANDROID_JAR" -d "$OUT/cls" PyxoraActivity.java
 d8 --lib "$ANDROID_JAR" --output "$OUT" "$OUT/cls/com/virtix/pyxora/"*.class
 (cd "$OUT" && zip -q -r base.apk classes.dex lib)
 
-KS="$HOME/pyxora.jks"
-if [ ! -f "$KS" ]; then
+KS=${PYXORA_KS:-}
+if [ -z "$KS" ]; then
+  HOME_TERMUX=$(cd ../.. && pwd)
+  REPO_PARENT=$(cd .. && pwd)
+  for c in "$HOME_TERMUX/pyxora.jks" "$HOME/pyxora.jks" "$REPO_PARENT/pyxora.jks" "./pyxora.jks"; do
+    if [ -f "$c" ]; then KS="$c"; break; fi
+  done
+fi
+if [ -z "$KS" ]; then
+  KS="$HOME/pyxora.jks"
   keytool -genkeypair -keystore "$KS" -alias pyx -keyalg RSA -keysize 2048 \
     -validity 10000 -storepass android -keypass android -dname "CN=Pyxora"
 fi
