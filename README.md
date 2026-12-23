@@ -3,19 +3,22 @@
 Moteur de jeu 2D en C++17, conçu pour être simple à utiliser et portable.
 Un seul en-tête (`pyxora.hpp`), une couche plateforme par système.
 
-Statut : v0.3. Rendu logiciel 2D, images PNG, animations, tilemap, caméra, scènes, tactile, sons, sauvegarde et éditeur visuel. Plateformes X11 et Android.
+Statut : v0.4. Rendu logiciel 2D, images PNG, animations, tilemap, caméra, scènes, tactile, sons, sauvegarde et éditeur visuel. Plateformes X11 et Android.
 
 ## Fonctionnalités
 - Rendu logiciel dans un framebuffer ARGB : rectangles, lignes, disques, sprites avec transparence, texte bitmap 5x7
 - Boucle de jeu à pas fixe (60 Hz), temps `dt` stable
 - Images PNG chargées avec `stb_image`, feuilles de sprites et animations
 - Entités avec position, vitesse, taille, collision AABB et animation
-- Tilemap en grille avec collisions solides et défilement par caméra
+- Tilemap en grille avec collisions solides, test de zone (`collides`) et chemin le plus court (`findPath`, BFS 4 directions)
+- Caméra avec suivi lissé, bornes et tremblement (`cam.shake`)
 - Scènes nommées (menu, jeu) et changement de scène différé
-- Entrées unifiées clavier et tactile : `axisX()`, `axisY()`, `action()`, `actionPressed()`
+- Entrées unifiées clavier et tactile : `axisX()`, `axisY()`, `action()`, `actionPressed()`, touches `E`, `P`, `R`
 - Croix directionnelle et deux boutons virtuels dessinés à l'écran (`touchControls()`)
-- Particules, tweens, sons WAV ou tonalités générées, sauvegarde de valeurs entières
-- Plateformes X11 (Linux, Termux:X11) et Android (JNI, SurfaceView, AudioTrack)
+- Particules (explosion ou cône directionnel), tweens, minuteurs (`Timer`)
+- Sons WAV ou tonalités générées, sauvegarde d'entiers, de flottants et de chaînes
+- Texte bitmap avec centrage (`textWidth`, `textCentered`)
+- Plateformes X11 (Linux, Termux:X11) et Android (JNI, SurfaceView, AudioTrack, plein écran immersif, clavier physique et manette)
 
 ## Compilation bureau
 Prérequis : compilateur C++17 et `libx11-dev`.
@@ -23,7 +26,7 @@ Prérequis : compilateur C++17 et `libx11-dev`.
     cmake -B build && cmake --build build
     ctest --test-dir build --output-on-failure
 
-Exécutables produits : `demo`, `ui_demo`, `editor`, `platformer`, `shooter`, `puzzle`.
+Exécutables produits : `demo`, `ui_demo`, `editor`, `platformer`, `shooter`, `puzzle`, `adventure`, `breakout`, `player`.
 Les assets sont copiés à côté des exemples par CMake.
 
 Compilation directe d'un exemple :
@@ -52,10 +55,12 @@ rester compatible avec les mises à jour de l'application installée.
 ### Éditeur visuel
 `editor.cpp` s'ouvre sur l'éditeur de sprites (grille 16x16, palette, contenu, aperçu).
 Le bouton `SCENE` affiche la scène avec la hiérarchie, les détails (curseurs de position,
-vitesse, option solide, suppression) et le placement au doigt. `JOUER` lance le jeu dans
-la scène (croix tactile ou flèches), `SAUVER` et `CHARGER` utilisent `project.pyx` dans
-le dossier de données de l'application. Tout se pilote au doigt ou avec le curseur volume
-(Vol+/Vol- pour parcourir, appui long sur Vol+ pour valider).
+vitesse, option solide, suppression) et le placement au doigt. Un objet sélectionné peut
+être déplacé en le faisant glisser sur la grille ; `ANNULER` revient sur les 32 dernières
+actions de scène. `JOUER` lance le jeu dans la scène (croix tactile ou flèches), `SAUVER`
+et `CHARGER` utilisent `project.pyx` dans le dossier de données de l'application. Tout se
+pilote au doigt ou avec le curseur volume (Vol+/Vol- pour parcourir, appui long sur Vol+
+pour valider).
 
 ### Exports
 Dans les modes `SPRITES` et `SCENE`, trois boutons exportent le projet courant :
@@ -101,6 +106,10 @@ Exemples complets :
 - `examples/platformer.cpp` : plateforme, tilemap, caméra, pièces, particules, son
 - `examples/shooter.cpp` : tir, ennemis, score, sauvegarde du meilleur score
 - `examples/puzzle.cpp` : taquin 3x3, feuille de sprites, tween, tactile
+- `examples/adventure.cpp` : donjon top-down sur deux niveaux (caméra, pathfinding des
+  ennemis, vies, gemmes, porte verrouillée, pause, meilleur temps sauvegardé)
+- `examples/breakout.cpp` : casse-briques deux niveaux (balles, rebonds, vies, particules,
+  meilleur score sauvegardé)
 
 ## API principale
 | Domaine | Fonctions |
@@ -108,11 +117,12 @@ Exemples complets :
 | Entrées | `key(Key)`, `pressed(Key)`, `axisX()`, `axisY()`, `action(i)`, `actionPressed(i)`, `mouseX()`, `mouseY()`, `click()` |
 | Contrôles tactiles | `touchControls(bool on = true)` |
 | Images et animation | `loadImage(path)`, `sheet(path, fw, fh)`, `entity(path, x, y)`, `entity.animate(...)`, `Entity::play(...)`, `entity.prop(nom, valeur, min, max)` |
-| Monde | `tilemap(path, tileSize, rows, legend, srcSize)`, `Tilemap::move(entity, dt)`, `g.cam.follow(...)`, `g.cam.clamp(...)` |
+| Monde | `tilemap(path, tileSize, rows, legend, srcSize)`, `Tilemap::move(entity, dt)`, `Tilemap::collides(rect)`, `Tilemap::findPath(sc, sr, tc, tr)`, `g.cam.follow(...)`, `g.cam.clamp(...)`, `g.cam.shake(power, duree)` |
 | Scènes | `scene(nom, fonction)`, `go(nom)`, `sceneName()`, `run()` |
-| Dessin | `clear`, `rect`, `circle`, `line`, `text`, `image`, `draw(Entity&)`, `draw(Tilemap&)`, `draw(SpriteSheet, frame, x, y, scale)`, `draw(Particles&)` |
+| Dessin | `clear`, `rect`, `circle`, `line`, `text`, `textCentered`, `textWidth`, `image`, `draw(Entity&)`, `draw(Tilemap&)`, `draw(SpriteSheet, frame, x, y, scale)`, `draw(Particles&)` |
 | Audio | `loadSound(path)`, `makeTone(hz, duree, volume)`, `play(sound, volume)` |
-| Sauvegarde | `saveInt(cle, valeur)`, `loadInt(cle, defaut)`, `dataPath(nom)`, `readText/writeText`, `readFile/writeFile` |
+| Temps et effets | `Timer` (`start`, `update`, `progress`, `remaining`), `Particles::burst`, `Particles::cone`, `Tween` |
+| Sauvegarde | `saveInt/loadInt`, `saveFloat/loadFloat`, `saveString/loadString`, `dataPath(nom)`, `readText/writeText`, `readFile/writeFile` |
 | Divers | `dt()`, `time()`, `random(a, b)`, `quit()` (Échap quitte) |
 
 ## Architecture
@@ -122,7 +132,7 @@ Exemples complets :
 - `player.cpp` : lecteur autonome embarqué dans un APK exporté
 - `platform_x11.cpp` : fenêtre, entrées et affichage X11
 - `android/` : activité Java, backend JNI, script de construction de l'APK, `export.sh`
-- `examples/` : trois jeux d'exemple
+- `examples/` : cinq jeux d'exemple
 - `assets/` : images PNG et sons WAV
 - `third_party/` : `stb_image.h` (licence MIT, voir `THIRD_PARTY.md`)
 - `tests/` : tests sans fenêtre avec plateforme factice
@@ -131,8 +141,11 @@ Exemples complets :
 - Police bitmap 5x7 intégrée, sans accents ni texte redimensionnable
 - Chargement audio limité au WAV PCM 8 ou 16 bits, mono ou stéréo
 - Tilemap à un seul calque, sans parallaxe ni tuiles animées
+- Pathfinding BFS en 4 directions, sans diagonales ni poids de terrain
 - La caméra s'applique aux entités, tilemaps, feuilles de sprites et particules, pas aux primitives de dessin directes
-- Une sauvegarde `save.pyx` par application pour les entiers, et `project.pyx` pour l'éditeur
+- Une sauvegarde `save.pyx` par application (entiers, flottants, chaînes sans saut de ligne), et `project.pyx` pour l'éditeur
+- L'éditeur reste limité à une scène 16x11 et 12 sprites ; les gros jeux se codent avec l'API C++
+- Le clavier physique et la manette Android ne sont pas encore testés sur un appareil réel
 - Export GPX limité à un joueur, des objets solides et des objets à collecter, sans animation ni son
 - Export PSP/PPSSPP validé par structure ELF/PBP/SFO et exécution dans un interpréteur MIPS de test avec appels HLE simulés, pas dans PPSSPP réel
 - L'APK Android et l'APK de jeu exporté n'ont pas encore été validés sur un téléphone physique

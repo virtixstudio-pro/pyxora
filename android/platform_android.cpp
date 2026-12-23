@@ -62,22 +62,21 @@ class AndroidPlatform : public Platform {
       in.mouse[0] = false;
     }
     if (g_quit.load()) in.quit = true;
-    for (int k = 0; k < 2; ++k) {
+    for (int k = 0; k < Input::N; ++k) {
       if (pendingRelease_[k]) { keyState_[k] = false; pendingRelease_[k] = false; }
       activated_[k] = false;
     }
     {
       std::lock_guard<std::mutex> lk(g_keyMu);
       for (const auto& e : g_keyQ) {
-        if (e.k < 0 || e.k > 1) continue;
+        if (e.k < 0 || e.k >= Input::N) continue;
         if (e.down) { keyState_[e.k] = true; activated_[e.k] = true; pendingRelease_[e.k] = false; }
         else if (activated_[e.k]) pendingRelease_[e.k] = true;
         else keyState_[e.k] = false;
       }
       g_keyQ.clear();
     }
-    in.cur[int(Key::VolUp)] = keyState_[0];
-    in.cur[int(Key::VolDown)] = keyState_[1];
+    for (int k = 0; k < Input::N; ++k) in.cur[k] = keyState_[k];
   }
   void present(const Canvas& c) override {
     g_env->SetIntArrayRegion(g_buf, 0, c.w() * c.h(), (const jint*)c.data());
@@ -144,7 +143,7 @@ class AndroidPlatform : public Platform {
   struct Active { int id; float x, y; };
   std::vector<Active> touches_;
   bool first_ = true, lastVol_ = true;
-  bool keyState_[2] = {false, false}, pendingRelease_[2] = {false, false}, activated_[2] = {false, false};
+  bool keyState_[Input::N] = {}, pendingRelease_[Input::N] = {}, activated_[Input::N] = {};
 };
 std::unique_ptr<Platform> Platform::create(const char*, int w, int h) {
   jintArray a = (jintArray)g_env->CallObjectMethod(g_obj, g_setup, w, h);

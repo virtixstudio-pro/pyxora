@@ -30,6 +30,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -446,10 +447,85 @@ struct Tilemap {
         }
     return hit;
   }
+  bool collides(const Rect& r) const {
+    if (r.w <= 0 || r.h <= 0) return false;
+    int c0 = int(std::floor(r.x / tileSize));
+    int c1 = int(std::floor((r.x + r.w - 0.001f) / tileSize));
+    int r0 = int(std::floor(r.y / tileSize));
+    int r1 = int(std::floor((r.y + r.h - 0.001f) / tileSize));
+    for (int rr = r0; rr <= r1; ++rr)
+      for (int cc = c0; cc <= c1; ++cc)
+        if (solidCell(cc, rr)) return true;
+    return false;
+  }
+  bool collides(const Entity& e) const { return e.active && collides(e.rect()); }
+  // Chemin le plus court en 4 directions (BFS), cellules de depart et d'arrivee incluses.
+  std::vector<std::pair<int, int>> findPath(int sc, int sr, int tc, int tr) const {
+    std::vector<std::pair<int, int>> out;
+    if (sc < 0 || sr < 0 || tc < 0 || tr < 0 || sc >= cols || tc >= cols || sr >= rows ||
+        tr >= rows)
+      return out;
+    if (solidCell(sc, sr) || solidCell(tc, tr)) return out;
+    if (sc == tc && sr == tr) { out.push_back({sc, sr}); return out; }
+    auto idx = [&](int c, int r) { return r * cols + c; };
+    std::vector<int> prev(size_t(cols) * rows, -1);
+    std::vector<int> q;
+    q.reserve(size_t(cols) * rows);
+    int s = idx(sc, sr), t = idx(tc, tr);
+    prev[size_t(s)] = s;
+    q.push_back(s);
+    static const int dc[4] = {1, -1, 0, 0}, dr[4] = {0, 0, 1, -1};
+    for (size_t head = 0; head < q.size(); ++head) {
+      int cur = q[head];
+      if (cur == t) break;
+      int c = cur % cols, r = cur / cols;
+      for (int k = 0; k < 4; ++k) {
+        int nc = c + dc[k], nr = r + dr[k];
+        if (nc < 0 || nr < 0 || nc >= cols || nr >= rows) continue;
+        int ni = idx(nc, nr);
+        if (prev[size_t(ni)] >= 0 || solidCell(nc, nr)) continue;
+        prev[size_t(ni)] = cur;
+        q.push_back(ni);
+      }
+    }
+    if (prev[size_t(t)] < 0) return out;
+    for (int cur = t;; cur = prev[size_t(cur)]) {
+      out.push_back({cur % cols, cur / cols});
+      if (cur == s) break;
+    }
+    std::reverse(out.begin(), out.end());
+    return out;
+  }
 };
 
 struct Camera {
   float x = 0, y = 0;
+  float ox = 0, oy = 0;  // decalage de tremblement pour le dessin
+  float shakeTime = 0, shakeDuration = 0, shakePower = 0;
+  uint32_t shakeSeed = 0x9E3779B9u;
+
+  void shake(float power, float duration = 0.3f) {
+    shakePower = std::max(shakePower, power);
+    shakeDuration = std::max(shakeDuration, duration);
+    shakeTime = std::max(shakeTime, shakeDuration);
+  }
+  void update(float dt) {
+    if (shakeTime <= 0) { ox = oy = 0; return; }
+    shakeTime -= dt;
+    if (shakeTime <= 0) {
+      ox = oy = 0;
+      shakePower = shakeDuration = 0;
+      return;
+    }
+    float k = shakePower * (shakeDuration > 0 ? shakeTime / shakeDuration : 0.f);
+    shakeSeed = shakeSeed * 1664525u + 1013904223u;
+    ox = (((shakeSeed >> 8) / 16777216.f) * 2.f - 1.f) * k;
+    shakeSeed = shakeSeed * 1664525u + 1013904223u;
+    oy = (((shakeSeed >> 8) / 16777216.f) * 2.f - 1.f) * k;
+  }
+  float viewX() const { return x + ox; }
+  float viewY() const { return y + oy; }
+
   void follow(float tx, float ty, int viewW, int viewH, float smooth = 0.15f) {
     float gx = tx - viewW * 0.5f, gy = ty - viewH * 0.5f;
     if (smooth >= 1.f) { x = gx; y = gy; }
@@ -477,6 +553,15 @@ struct Particles {
              float size = 3, float gravity = 180) {
     for (int i = 0; i < count; ++i) {
       float a = rnd(0, 6.2831853f), s = rnd(speed * 0.35f, speed);
+      list.push_back({x, y, std::cos(a) * s, std::sin(a) * s, life * rnd(0.6f, 1.1f),
+                      life, size, gravity, color});
+    }
+  }
+  // Cône directionnel : angle en radians, spread = demi-ouverture.
+  void cone(float x, float y, int count, Color color, float angle, float spread = 0.5f,
+            float speed = 120, float life = 0.4f, float size = 3, float gravity = 0) {
+    for (int i = 0; i < count; ++i) {
+      float a = angle + rnd(-spread, spread), s = rnd(speed * 0.35f, speed);
       list.push_back({x, y, std::cos(a) * s, std::sin(a) * s, life * rnd(0.6f, 1.1f),
                       life, size, gravity, color});
     }
@@ -531,8 +616,32 @@ struct Tween {
   }
 };
 
+struct Timer {
+  float duration = 0, elapsed = 0;
+  bool running = false, looping = false;
+  int cycles = 0;
+  void start(float seconds, bool repeat = false) {
+    duration = std::max(0.0001f, seconds);
+    elapsed = 0; running = true; looping = repeat; cycles = 0;
+  }
+  void stop() { running = false; }
+  bool active() const { return running; }
+  // Renvoie true quand le delai vient de se terminer (ou reboucle).
+  bool update(float dt) {
+    if (!running) return false;
+    elapsed += dt;
+    if (elapsed < duration) return false;
+    ++cycles;
+    if (looping) elapsed = std::fmod(elapsed, duration);
+    else { elapsed = duration; running = false; }
+    return true;
+  }
+  float progress() const { return duration > 0 ? std::clamp(elapsed / duration, 0.f, 1.f) : 1.f; }
+  float remaining() const { return running ? std::max(0.f, duration - elapsed) : 0.f; }
+};
+
 // ---------------------------------------------------------------- entrées
-enum class Key { Left, Right, Up, Down, Space, Escape, W, A, S, D, VolUp, VolDown, Z, X, Enter, Count };
+enum class Key { Left, Right, Up, Down, Space, Escape, W, A, S, D, VolUp, VolDown, Z, X, Enter, E, P, R, Count };
 
 struct TouchPoint {
   int id = -1;
@@ -815,37 +924,30 @@ class Pyxora : public Game {
     return writeFile(path, std::vector<uint8_t>(text.begin(), text.end()));
   }
   int loadInt(const std::string& key, int def = 0) const {
-    std::string text = readText(dataPath("save.pyx"));
-    size_t pos = 0;
-    while (pos < text.size()) {
-      size_t end = text.find('\n', pos);
-      if (end == std::string::npos) end = text.size();
-      std::string line = text.substr(pos, end - pos);
-      size_t eq = line.find('=');
-      if (eq != std::string::npos && line.substr(0, eq) == key) return std::atoi(line.c_str() + eq + 1);
-      pos = end + 1;
-    }
-    return def;
+    std::string v;
+    return loadSaveValue(key, v) ? std::atoi(v.c_str()) : def;
   }
-  void saveInt(const std::string& key, int value) {
-    std::vector<std::pair<std::string, int>> entries;
-    std::string text = readText(dataPath("save.pyx"));
-    size_t pos = 0;
-    while (pos < text.size()) {
-      size_t end = text.find('\n', pos);
-      if (end == std::string::npos) end = text.size();
-      std::string line = text.substr(pos, end - pos);
-      size_t eq = line.find('=');
-      if (eq != std::string::npos) entries.push_back({line.substr(0, eq), std::atoi(line.c_str() + eq + 1)});
-      pos = end + 1;
-    }
-    bool found = false;
-    for (auto& e : entries)
-      if (e.first == key) { e.second = value; found = true; }
-    if (!found) entries.push_back({key, value});
-    std::string out;
-    for (const auto& e : entries) out += e.first + "=" + std::to_string(e.second) + "\n";
-    writeText(dataPath("save.pyx"), out);
+  void saveInt(const std::string& key, int value) { saveValue(key, std::to_string(value)); }
+  float loadFloat(const std::string& key, float def = 0.f) const {
+    std::string v;
+    if (!loadSaveValue(key, v)) return def;
+    char* end = nullptr;
+    float f = std::strtof(v.c_str(), &end);
+    return end == v.c_str() ? def : f;
+  }
+  void saveFloat(const std::string& key, float value) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.4f", double(value));
+    saveValue(key, buf);
+  }
+  std::string loadString(const std::string& key, const std::string& def = "") const {
+    std::string v;
+    return loadSaveValue(key, v) ? v : def;
+  }
+  void saveString(const std::string& key, std::string value) {
+    for (char& c : value)
+      if (c == '\n' || c == '\r') c = ' ';
+    saveValue(key, value);
   }
 
   // dessin
@@ -865,10 +967,17 @@ class Pyxora : public Game {
       cx += 6 * scale;
     }
   }
+  float textWidth(const std::string& s, int scale = 2) const {
+    return s.empty() ? 0.f : float((int(s.size()) * 6 - 1) * scale);
+  }
+  void textCentered(float cx, float y, const std::string& s, Color c = colors::white, int scale = 2) {
+    text(cx - textWidth(s, scale) * 0.5f, y, s, c, scale);
+  }
   void draw(const SpriteSheet& s, int frame, float x, float y, int scale = 1) {
     if (!s.valid()) return;
     int f = std::clamp(frame, 0, s.count - 1);
-    cv_->blitRegion(*s.tex, s.frameX(f), s.frameY(f), s.fw, s.fh, int(x - cam.x), int(y - cam.y), scale);
+    cv_->blitRegion(*s.tex, s.frameX(f), s.frameY(f), s.fw, s.fh, int(x - cam.viewX()),
+                    int(y - cam.viewY()), scale);
   }
   void draw(Entity& e) {
     if (!e.active) return;
@@ -876,17 +985,17 @@ class Pyxora : public Game {
     if (e.sheet.valid() && !e.frames.empty()) {
       int f = e.frame;
       cv_->blitRegion(*e.sheet.tex, e.sheet.frameX(f), e.sheet.frameY(f), e.sheet.fw, e.sheet.fh,
-                      int(e.x - cam.x), int(e.y - cam.y), e.scale);
+                      int(e.x - cam.viewX()), int(e.y - cam.viewY()), e.scale);
     } else if (e.image) {
-      cv_->blit(*e.image, int(e.x - cam.x), int(e.y - cam.y), e.scale);
+      cv_->blit(*e.image, int(e.x - cam.viewX()), int(e.y - cam.viewY()), e.scale);
     }
   }
   void draw(const Tilemap& m) {
     if (!m.tileset.valid()) return;
-    int c0 = std::max(0, int(std::floor(cam.x / m.tileSize)));
-    int r0 = std::max(0, int(std::floor(cam.y / m.tileSize)));
-    int c1 = std::min(m.cols - 1, int(std::floor((cam.x + w_) / m.tileSize)));
-    int r1 = std::min(m.rows - 1, int(std::floor((cam.y + h_) / m.tileSize)));
+    int c0 = std::max(0, int(std::floor(cam.viewX() / m.tileSize)));
+    int r0 = std::max(0, int(std::floor(cam.viewY() / m.tileSize)));
+    int c1 = std::min(m.cols - 1, int(std::floor((cam.viewX() + w_) / m.tileSize)));
+    int r1 = std::min(m.rows - 1, int(std::floor((cam.viewY() + h_) / m.tileSize)));
     int scale = m.tileset.fw > 0 ? std::max(1, m.tileSize / m.tileset.fw) : 1;
     for (int r = r0; r <= r1; ++r)
       for (int c = c0; c <= c1; ++c) {
@@ -900,7 +1009,7 @@ class Pyxora : public Game {
       Color c = q.color;
       c.a = uint8_t(std::clamp(q.life / q.maxLife, 0.f, 1.f) * c.a);
       int s = std::max(1, int(q.size));
-      cv_->rect(int(q.x - cam.x - s * 0.5f), int(q.y - cam.y - s * 0.5f), s, s, c);
+      cv_->rect(int(q.x - cam.viewX() - s * 0.5f), int(q.y - cam.viewY() - s * 0.5f), s, s, c);
     }
   }
 
@@ -911,6 +1020,43 @@ class Pyxora : public Game {
   }
 
  private:
+  bool loadSaveValue(const std::string& key, std::string& out) const {
+    std::string text = readText(dataPath("save.pyx"));
+    size_t pos = 0;
+    while (pos < text.size()) {
+      size_t end = text.find('\n', pos);
+      if (end == std::string::npos) end = text.size();
+      std::string line = text.substr(pos, end - pos);
+      size_t eq = line.find('=');
+      if (eq != std::string::npos && line.substr(0, eq) == key) {
+        out = line.substr(eq + 1);
+        return true;
+      }
+      pos = end + 1;
+    }
+    return false;
+  }
+  void saveValue(const std::string& key, const std::string& value) {
+    std::vector<std::pair<std::string, std::string>> entries;
+    std::string text = readText(dataPath("save.pyx"));
+    size_t pos = 0;
+    while (pos < text.size()) {
+      size_t end = text.find('\n', pos);
+      if (end == std::string::npos) end = text.size();
+      std::string line = text.substr(pos, end - pos);
+      size_t eq = line.find('=');
+      if (eq != std::string::npos) entries.push_back({line.substr(0, eq), line.substr(eq + 1)});
+      pos = end + 1;
+    }
+    bool found = false;
+    for (auto& e : entries)
+      if (e.first == key) { e.second = value; found = true; }
+    if (!found) entries.push_back({key, value});
+    std::string out;
+    for (const auto& e : entries) out += e.first + "=" + e.second + "\n";
+    writeText(dataPath("save.pyx"), out);
+  }
+
   struct TouchLayout {
     Rect left, right, up, down;
     float ax = 0, ay = 0, ar = 34, bx = 0, by = 0, br = 28;
@@ -989,6 +1135,7 @@ class Pyxora : public Game {
     in_ = &in;
     dt_ = dt;
     t_ += dt;
+    cam.update(dt);
     if (in.pressed(Key::Escape)) in.quit = true;
     updateTouch(in);
     if (!pendingScene_.empty()) {

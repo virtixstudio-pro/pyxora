@@ -226,6 +226,9 @@ int main() {
   Particles fx;
   Sound sPick = makeTone(660, 0.07f, 0.26f);
   Sound sWin = makeTone(880, 0.22f, 0.3f);
+  std::vector<std::vector<Obj>> undo;
+  int dragObj = -1;
+  bool dragPushed = false, strokeDown = false;
 
   auto setStatus = [&](const std::string& s, float t = 2.2f) {
     status = s;
@@ -235,6 +238,10 @@ int main() {
     objSel = objs.empty() ? -1 : 0;
     for (size_t i = 0; i < objs.size(); ++i)
       if (objs[i].s == 0) { objSel = int(i); break; }
+  };
+  auto pushUndo = [&]() {
+    undo.push_back(objs);
+    if (undo.size() > 32) undo.erase(undo.begin());
   };
   selectPlayer();
 
@@ -246,6 +253,7 @@ int main() {
     if (sel < 0 || sel >= int(assets.size())) sel = 0;
     if (objSel >= int(objs.size())) objSel = int(objs.size()) - 1;
     if (statusT > 0) statusT -= dt;
+    if (!g.mouseDown(0) && !g.mouseDown(2)) { dragObj = -1; dragPushed = false; strokeDown = false; }
 
     auto eraseAt = [&](int cx, int cy) {
       std::vector<Obj> kept;
@@ -308,6 +316,8 @@ int main() {
           sel = 0;
           eraser = false;
           assetScroll = objScroll = 0;
+          undo.clear();
+          dragObj = -1;
           selectPlayer();
           setStatus("CHARGE!");
         } else {
@@ -449,6 +459,8 @@ int main() {
         cx = std::clamp(cx, 0, COLS - 1);
         cy = std::clamp(cy, 0, ROWS - 1);
         if (g.mouseDown(2) || (eraser && g.mouseDown(0))) {
+          if (!strokeDown) { pushUndo(); strokeDown = true; }
+          dragObj = -1;
           eraseAt(cx, cy);
         } else if (g.click()) {
           int found = -1;
@@ -456,7 +468,10 @@ int main() {
             if (cxOf(objs[size_t(i)]) == cx && cyOf(objs[size_t(i)]) == cy) { found = i; break; }
           if (found >= 0) {
             objSel = found;
+            dragObj = found;
+            dragPushed = false;
           } else {
+            pushUndo();
             if (sel == 0) {
               objs.erase(std::remove_if(objs.begin(), objs.end(),
                                         [](const Obj& o) { return o.s == 0; }), objs.end());
@@ -464,6 +479,15 @@ int main() {
             }
             objs.push_back(makeObj(sel, cx, cy, sel != 0));
             objSel = int(objs.size()) - 1;
+            dragObj = objSel;
+            dragPushed = true;
+          }
+        } else if (dragObj >= 0 && dragObj < int(objs.size()) && g.mouseDown(0)) {
+          Obj& d = objs[size_t(dragObj)];
+          if (cxOf(d) != cx || cyOf(d) != cy) {
+            if (!dragPushed) { pushUndo(); dragPushed = true; }
+            d.cx = float(cx);
+            d.cy = float(cy);
           }
         }
       }
@@ -487,13 +511,13 @@ int main() {
         g.rect(x, y, 2, float(CELL), c);
         g.rect(x + CELL - 2, y, 2, float(CELL), c);
       }
-      g.text(192, 448, "TAP: POSER OU SELECTIONNER", theme().discret, 2);
+      g.text(192, 448, "TAP: POSER / GLISSER: DEPLACER", theme().discret, 2);
       g.text(192, 472, "GOMME: EFFACER", theme().discret, 2);
       g.text(192, 496, "POINT JAUNE = A COLLECTIONNER", theme().discret, 2);
 
       // Hiérarchie
       section(g, 720, 44, 232, 196, "HIERARCHIE");
-      const int visibleObjs = 8;
+      const int visibleObjs = 7;
       if (objSel >= 0) {
         if (objSel < objScroll) objScroll = objSel;
         if (objSel >= objScroll + visibleObjs) objScroll = objSel - visibleObjs + 1;
@@ -509,6 +533,17 @@ int main() {
         g.text(rr.x + 6, rr.y + 1, lab, theme().texte, 2);
         bool vol = focusable(g, rr, idx == objSel);
         if ((hov && g.click()) || (vol && focus().valide)) objSel = idx;
+      }
+      if (button(g, "ANNULER", 728, 208, 216, 24)) {
+        if (undo.empty()) {
+          setStatus("RIEN A ANNULER");
+        } else {
+          objs = undo.back();
+          undo.pop_back();
+          if (objSel >= int(objs.size())) objSel = int(objs.size()) - 1;
+          dragObj = -1;
+          setStatus("ANNULE");
+        }
       }
 
       // Détails
@@ -529,8 +564,10 @@ int main() {
           toggle(g, "SOLIDE", o.solid, 738, 446, 196);
         }
         if (button(g, "SUPPRIMER", 738, 502, 196, 26)) {
+          pushUndo();
           objs.erase(objs.begin() + objSel);
           objSel = -1;
+          dragObj = -1;
           setStatus("OBJET SUPPRIME");
         }
       } else {

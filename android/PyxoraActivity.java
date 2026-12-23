@@ -32,6 +32,7 @@ public class PyxoraActivity extends Activity implements SurfaceHolder.Callback {
         checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
       requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, 1);
     sv = new SurfaceView(this); setContentView(sv);
+    hideBars();
     holder = sv.getHolder(); holder.addCallback(this);
     sv.setOnTouchListener((v, e) -> {
       if (dst.width() > 0) {
@@ -156,14 +157,55 @@ public class PyxoraActivity extends Activity implements SurfaceHolder.Callback {
       }
     }).start();
   }
+  void hideBars() {
+    Window w = getWindow();
+    w.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN);
+    w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+        | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+        | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+  }
+  @Override public void onWindowFocusChanged(boolean has) { super.onWindowFocusChanged(has); if (has) hideBars(); }
+  // Indices alignes sur enum class Key de pyxora.hpp.
+  static int keyIndex(int kc) {
+    switch (kc) {
+      case KeyEvent.KEYCODE_DPAD_LEFT: return 0;
+      case KeyEvent.KEYCODE_DPAD_RIGHT: return 1;
+      case KeyEvent.KEYCODE_DPAD_UP: return 2;
+      case KeyEvent.KEYCODE_DPAD_DOWN: return 3;
+      case KeyEvent.KEYCODE_SPACE: return 4;
+      case KeyEvent.KEYCODE_ESCAPE: return 5;
+      case KeyEvent.KEYCODE_W: return 6;
+      case KeyEvent.KEYCODE_A: return 7;
+      case KeyEvent.KEYCODE_S: return 8;
+      case KeyEvent.KEYCODE_D: return 9;
+      case KeyEvent.KEYCODE_Z: case KeyEvent.KEYCODE_BUTTON_A: return 12;
+      case KeyEvent.KEYCODE_X: case KeyEvent.KEYCODE_BUTTON_B: return 13;
+      case KeyEvent.KEYCODE_ENTER: case KeyEvent.KEYCODE_DPAD_CENTER:
+      case KeyEvent.KEYCODE_BUTTON_START: return 14;
+      case KeyEvent.KEYCODE_E: return 15;
+      case KeyEvent.KEYCODE_P: return 16;
+      case KeyEvent.KEYCODE_R: return 17;
+      default: return -1;
+    }
+  }
   @Override public boolean dispatchKeyEvent(KeyEvent e) {
     int kc = e.getKeyCode();
     if (volCursor && (kc == KeyEvent.KEYCODE_VOLUME_UP || kc == KeyEvent.KEYCODE_VOLUME_DOWN)) {
-      int k = kc == KeyEvent.KEYCODE_VOLUME_UP ? 0 : 1;
+      int k = kc == KeyEvent.KEYCODE_VOLUME_UP ? 10 : 11;
       if (e.getAction() == KeyEvent.ACTION_DOWN) {
         if (e.getRepeatCount() == 0) nativeKey(k, true);
       } else if (e.getAction() == KeyEvent.ACTION_UP) {
         nativeKey(k, false);
+      }
+      return true;
+    }
+    int idx = keyIndex(kc);
+    if (idx >= 0) {
+      if (e.getAction() == KeyEvent.ACTION_DOWN) {
+        if (e.getRepeatCount() == 0) nativeKey(idx, true);
+      } else if (e.getAction() == KeyEvent.ACTION_UP) {
+        nativeKey(idx, false);
       }
       return true;
     }
