@@ -137,6 +137,43 @@ class Canvas {
       rect(cx - half, cy + j, 2 * half + 1, 1, c);
     }
   }
+  void ellipse(int cx, int cy, int rx, int ry, Color c) {  // ellipse pleine
+    if (rx <= 0 || ry <= 0) return;
+    for (int j = -ry; j <= ry; ++j) {
+      float t = 1.f - float(j * j) / float(ry * ry);
+      if (t < 0) continue;
+      int half = int(rx * std::sqrt(t));
+      rect(cx - half, cy + j, 2 * half + 1, 1, c);
+    }
+  }
+  // Triangle plein par balayage horizontal, ecriture directe si opaque.
+  void tri(int x0, int y0, int x1, int y1, int x2, int y2, Color c) {
+    if (y0 > y1) { std::swap(y0, y1); std::swap(x0, x1); }
+    if (y1 > y2) { std::swap(y1, y2); std::swap(x1, x2); }
+    if (y0 > y1) { std::swap(y0, y1); std::swap(x0, x1); }
+    int total = y2 - y0;
+    if (total <= 0) return;
+    for (int y = y0; y <= y2; ++y) {
+      if (y < 0 || y >= h_) continue;
+      float a = float(x0) + float(x2 - x0) * float(y - y0) / float(total);
+      float b;
+      if (y < y1)
+        b = (y1 == y0) ? float(x1)
+                       : float(x0) + float(x1 - x0) * float(y - y0) / float(y1 - y0);
+      else
+        b = (y2 == y1) ? float(x1)
+                       : float(x1) + float(x2 - x1) * float(y - y1) / float(y2 - y1);
+      int xa = std::max(0, int(std::floor(std::min(a, b))));
+      int xb = std::min(w_ - 1, int(std::ceil(std::max(a, b))) - 1);
+      if (xa > xb) continue;
+      if (c.a == 255) {
+        uint32_t p = c.pack();
+        std::fill(px_.begin() + size_t(y) * w_ + xa, px_.begin() + size_t(y) * w_ + xb + 1, p);
+      } else {
+        for (int x = xa; x <= xb; ++x) pixel(x, y, c);
+      }
+    }
+  }
 
   void blit(const Canvas& s, int x, int y, int scale = 1) {  // sprite avec alpha
     blitRegion(s, 0, 0, s.w_, s.h_, x, y, scale);
@@ -656,8 +693,11 @@ struct Input {
   int mx = 0, my = 0;
   TouchPoint touches[MaxTouches];
   int touchCount = 0;
-  float vaxisX = 0, vaxisY = 0;       // croix directionnelle virtuelle
-  bool vbtn[2] = {}, vbtnPrev[2] = {};  // boutons d'action virtuels
+  float vaxisX = 0, vaxisY = 0;       // croix directionnelle ou joystick virtuel
+  bool vbtn[3] = {}, vbtnPrev[3] = {};  // boutons virtuels A, B, Z
+  float vpadX = 0, vpadY = 0;         // joystick analogique -1..1
+  float padKnobX = 0, padKnobY = 0;   // position du pommeau en pixels
+  bool padActive = false;
   bool quit = false;
   bool volCursor = true;  // curseur pilote par les boutons volume (Android)
 
@@ -667,8 +707,7 @@ struct Input {
   void endFrame() {
     std::memcpy(prev, cur, sizeof cur);
     std::memcpy(mousePrev, mouse, sizeof mouse);
-    vbtnPrev[0] = vbtn[0];
-    vbtnPrev[1] = vbtn[1];
+    for (int i = 0; i < 3; ++i) vbtnPrev[i] = vbtn[i];
   }
 };
 
@@ -716,6 +755,10 @@ class Platform {  // à implémenter par OS (voir platform_x11.cpp)
   }
   virtual std::string dataDir() const { return "."; }
   virtual void playAudio(const Sound&, float) {}
+  // Import utilisateur : selecteur de fichier sur Android, fichier local ailleurs.
+  virtual bool requestImport() { return false; }
+  // 0 = en attente, 1 = texte pret, -1 = annule ou erreur.
+  virtual int pollImport(std::string& text) { (void)text; return 0; }
   static std::unique_ptr<Platform> create(const char* title, int w, int h);
 };
 
@@ -815,6 +858,8 @@ class Pyxora : public Game {
   float time() const { return t_; }
   void quit() { if (in_) in_->quit = true; }
   bool& volumeCursor() { return in_->volCursor; }  // active/desactive le curseur volume
+  bool requestImport() { return platform_ && platform_->requestImport(); }
+  int pollImport(std::string& text) { return platform_ ? platform_->pollImport(text) : 0; }
 
   // clavier / souris
   bool key(Key k) const { return in_->down(k); }          // maintenue
@@ -839,16 +884,24 @@ class Pyxora : public Game {
   }
   bool action(int i = 0) const {
     bool k = i == 0 ? (in_->down(Key::Space) || in_->down(Key::Z))
-                    : (in_->down(Key::X) || in_->down(Key::Enter));
-    return k || (i >= 0 && i < 2 && in_->vbtn[i]);
+                    : i == 1 ? (in_->down(Key::X) || in_->down(Key::Enter))
+                             : i == 2 ? in_->down(Key::E) : false;
+    return k || (i >= 0 && i < 3 && in_->vbtn[i]);
   }
   bool actionPressed(int i = 0) const {
     bool k = i == 0 ? (in_->pressed(Key::Space) || in_->pressed(Key::Z))
-                    : (in_->pressed(Key::X) || in_->pressed(Key::Enter));
-    return k || (i >= 0 && i < 2 && in_->vbtn[i] && !in_->vbtnPrev[i]);
+                    : i == 1 ? (in_->pressed(Key::X) || in_->pressed(Key::Enter))
+                             : i == 2 ? in_->pressed(Key::E) : false;
+    return k || (i >= 0 && i < 3 && in_->vbtn[i] && !in_->vbtnPrev[i]);
   }
-  void touchControls(bool on = true) { touchUi_ = on; }
+  float stickX() const { return in_ ? in_->vpadX : 0.f; }
+  float stickY() const { return in_ ? in_->vpadY : 0.f; }
+  bool padDown(int i) const { return action(i); }
+  bool padPressed(int i) const { return actionPressed(i); }
+  void touchControls(bool on = true) { touchUi_ = on; if (on) padUi_ = false; }
   bool touchControlsEnabled() const { return touchUi_; }
+  void touchPad(bool on = true) { padUi_ = on; if (on) touchUi_ = false; }
+  bool touchPadEnabled() const { return padUi_; }
 
   // images, feuilles et entités
   Canvas loadImage(const std::string& path) {
@@ -956,6 +1009,12 @@ class Pyxora : public Game {
   void rect(const Rect& r, Color c) { rect(r.x, r.y, r.w, r.h, c); }
   void circle(float x, float y, float r, Color c) { cv_->circle(int(x), int(y), int(r), c); }
   void line(float x0, float y0, float x1, float y1, Color c) { cv_->line(int(x0), int(y0), int(x1), int(y1), c); }
+  void tri(float x0, float y0, float x1, float y1, float x2, float y2, Color c) {
+    cv_->tri(int(x0), int(y0), int(x1), int(y1), int(x2), int(y2), c);
+  }
+  void ellipse(float x, float y, float rx, float ry, Color c) {
+    cv_->ellipse(int(x), int(y), int(rx), int(ry), c);
+  }
   void image(const Canvas& s, float x, float y, int scale = 1) { cv_->blit(s, int(x), int(y), scale); }
   void text(float x, float y, const std::string& s, Color c = colors::white, int scale = 2) {
     int cx = int(x);
@@ -973,11 +1032,13 @@ class Pyxora : public Game {
   void textCentered(float cx, float y, const std::string& s, Color c = colors::white, int scale = 2) {
     text(cx - textWidth(s, scale) * 0.5f, y, s, c, scale);
   }
-  void draw(const SpriteSheet& s, int frame, float x, float y, int scale = 1) {
+  void drawRaw(const SpriteSheet& s, int frame, float x, float y, int scale = 1) {
     if (!s.valid()) return;
     int f = std::clamp(frame, 0, s.count - 1);
-    cv_->blitRegion(*s.tex, s.frameX(f), s.frameY(f), s.fw, s.fh, int(x - cam.viewX()),
-                    int(y - cam.viewY()), scale);
+    cv_->blitRegion(*s.tex, s.frameX(f), s.frameY(f), s.fw, s.fh, int(x), int(y), scale);
+  }
+  void draw(const SpriteSheet& s, int frame, float x, float y, int scale = 1) {
+    drawRaw(s, frame, x - cam.viewX(), y - cam.viewY(), scale);
   }
   void draw(Entity& e) {
     if (!e.active) return;
@@ -1072,9 +1133,86 @@ class Pyxora : public Game {
     l.bx = w - 136.f; l.by = h - 90.f; l.br = 28;
     return l;
   }
+  struct PadLayout {
+    float sx = 0, sy = 0, sr = 0, kr = 0;
+    float bx[3] = {}, by[3] = {}, br = 0;
+  };
+  static PadLayout padLayoutFor(int w, int h) {
+    PadLayout l;
+    float k = std::min(w / 960.f, h / 540.f);
+    l.sr = 78 * k; l.kr = 32 * k; l.br = 34 * k;
+    l.sx = 112 * k; l.sy = float(h) - 112 * k;
+    l.bx[0] = float(w) - 176 * k; l.by[0] = float(h) - 100 * k;  // A
+    l.bx[1] = float(w) - 76 * k;  l.by[1] = float(h) - 100 * k;  // B
+    l.bx[2] = float(w) - 106 * k; l.by[2] = float(h) - 192 * k;  // Z
+    return l;
+  }
   void updateTouch(Input& in) {
     in.vaxisX = in.vaxisY = 0;
-    in.vbtn[0] = in.vbtn[1] = false;
+    in.vbtn[0] = in.vbtn[1] = in.vbtn[2] = false;
+    in.vpadX = in.vpadY = 0;
+    in.padKnobX = in.padKnobY = 0;
+    in.padActive = false;
+    if (padUi_) {
+      TouchPoint pts[Input::MaxTouches];
+      int n = 0;
+      if (in.touchCount > 0) {
+        n = std::min(in.touchCount, Input::MaxTouches);
+        for (int i = 0; i < n; ++i) pts[i] = in.touches[i];
+      } else if (in.mouse[0]) {
+        pts[0] = {0, float(in.mx), float(in.my)};
+        n = 1;
+      }
+      PadLayout l = padLayoutFor(w_, h_);
+      auto find = [&](int id, float& x, float& y) {
+        if (id < 0) return false;
+        for (int i = 0; i < n; ++i)
+          if (pts[i].id == id) { x = pts[i].x; y = pts[i].y; return true; }
+        return false;
+      };
+      float tmpX = 0, tmpY = 0;
+      if (!find(stickId_, tmpX, tmpY)) stickId_ = -1;
+      for (int b = 0; b < 3; ++b) {
+        if (!find(btnId_[b], tmpX, tmpY)) {
+          btnId_[b] = -1;
+        } else {
+          float dx = tmpX - l.bx[b], dy = tmpY - l.by[b];
+          if (dx * dx + dy * dy > (l.br + 18) * (l.br + 18)) btnId_[b] = -1;
+        }
+      }
+      const float grab = l.sr + 52.f;
+      for (int i = 0; i < n; ++i) {
+        int id = pts[i].id;
+        if (id == stickId_ || id == btnId_[0] || id == btnId_[1] || id == btnId_[2]) continue;
+        bool hit = false;
+        for (int b = 0; b < 3; ++b) {
+          if (btnId_[b] >= 0) continue;
+          float dx = pts[i].x - l.bx[b], dy = pts[i].y - l.by[b];
+          if (dx * dx + dy * dy <= (l.br + 12) * (l.br + 12)) { btnId_[b] = id; hit = true; break; }
+        }
+        if (hit) continue;
+        if (stickId_ < 0) {
+          float dx = pts[i].x - l.sx, dy = pts[i].y - l.sy;
+          if (dx * dx + dy * dy <= grab * grab) stickId_ = id;
+        }
+      }
+      for (int b = 0; b < 3; ++b) in.vbtn[b] = btnId_[b] >= 0;
+      float tx = 0, ty = 0;
+      if (stickId_ >= 0 && find(stickId_, tx, ty)) {
+        float dx = tx - l.sx, dy = ty - l.sy;
+        float maxR = l.sr * 0.70f;
+        float len = std::sqrt(dx * dx + dy * dy);
+        if (len > maxR) { dx *= maxR / len; dy *= maxR / len; len = maxR; }
+        in.padActive = true;
+        in.padKnobX = dx; in.padKnobY = dy;
+        if (len > maxR * 0.14f) {
+          in.vpadX = dx / maxR; in.vpadY = dy / maxR;
+          in.vaxisX = in.vpadX; in.vaxisY = in.vpadY;
+        }
+      }
+      return;
+    }
+    stickId_ = -1; btnId_[0] = btnId_[1] = btnId_[2] = -1;
     if (!touchUi_) return;
     TouchLayout l = layoutFor(w_, h_);
     auto apply = [&](float x, float y) {
@@ -1105,7 +1243,37 @@ class Pyxora : public Game {
       else cv_->rect(int(cx + d), int(cy + S * 0.5f) - len, 1, len, c);
     }
   }
+  void drawPadControls() {
+    PadLayout l = padLayoutFor(w_, h_);
+    bool act = in_ && in_->padActive;
+    int sx = int(l.sx), sy = int(l.sy), sr = int(l.sr), kr = int(l.kr);
+    cv_->circle(sx, sy, sr + 2, rgb(80, 88, 110, 170));
+    cv_->circle(sx, sy, sr, rgb(18, 22, 32, 150));
+    cv_->circle(sx, sy, sr - 4, rgb(30, 35, 50, 140));
+    for (int a = 0; a < 4; ++a) {
+      float ang = float(a) * 1.5707963f;
+      cv_->line(int(sx + std::cos(ang) * (sr - 20)), int(sy + std::sin(ang) * (sr - 20)),
+                int(sx + std::cos(ang) * (sr - 9)), int(sy + std::sin(ang) * (sr - 9)),
+                rgb(150, 158, 178, 140));
+    }
+    int kx = int(l.sx + (in_ ? in_->padKnobX : 0));
+    int ky = int(l.sy + (in_ ? in_->padKnobY : 0));
+    if (act) cv_->circle(kx, ky, kr + 3, rgb(96, 148, 255, 110));
+    cv_->circle(kx, ky, kr, act ? rgb(96, 148, 255, 235) : rgb(52, 58, 78, 215));
+    cv_->circle(kx, ky, int(kr * 0.42f), rgb(236, 239, 246, 110));
+    const char* labels[3] = {"A", "B", "Z"};
+    const Color rim[3] = {rgb(96, 148, 255), rgb(245, 150, 40), rgb(250, 215, 50)};
+    for (int b = 0; b < 3; ++b) {
+      int x = int(l.bx[b]), y = int(l.by[b]), r = int(l.br);
+      bool down = in_ && in_->vbtn[b];
+      cv_->circle(x, y, r + 3, down ? rgb(236, 239, 246, 235) : rgb(80, 88, 110, 190));
+      cv_->circle(x, y, r, down ? rim[b] : rgb(18, 22, 32, 175));
+      if (down) cv_->circle(x, y, r - 5, rgb(255, 255, 255, 45));
+      text(l.bx[b] - 7, l.by[b] - 10, labels[b], down ? rgb(16, 18, 26) : rgb(236, 239, 246), 3);
+    }
+  }
   void drawTouchControls() {
+    if (padUi_) { drawPadControls(); return; }
     TouchLayout l = layoutFor(w_, h_);
     Color off = rgb(20, 23, 33, 190), on = rgb(96, 148, 255, 225), ink = rgb(236, 239, 246, 230);
     auto box = [&](const Rect& r, bool active, int dir) {
@@ -1147,7 +1315,7 @@ class Pyxora : public Game {
   }
   void draw(Canvas& c) override {
     cv_ = &c;
-    if (touchUi_ && in_) drawTouchControls();
+    if ((touchUi_ || padUi_) && in_) drawTouchControls();
   }
 
   std::string title_;
@@ -1156,7 +1324,8 @@ class Pyxora : public Game {
   Platform* platform_ = nullptr;
   std::map<std::string, std::function<void(Pyxora&)>> scenes_;
   std::string scene_, pendingScene_;
-  bool touchUi_ = false;
+  bool touchUi_ = false, padUi_ = false;
+  int stickId_ = -1, btnId_[3] = {-1, -1, -1};
   std::function<void(Pyxora&)> loop_;
   Canvas* cv_ = nullptr;
   Input* in_ = nullptr;

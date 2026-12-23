@@ -6,11 +6,19 @@
 #include <vector>
 #include "pyxora.hpp"
 int pyxora_main();
+#ifndef GPX_JNI_CLASS
+#define GPX_JNI_CLASS com_virtix_pyxora_PyxoraActivity
+#endif
+#define GPX_JNI_CAT2(a, b) a##_##b
+#define GPX_JNI_CAT(a, b) GPX_JNI_CAT2(a, b)
+#define GPX_JNI_FN(name) GPX_JNI_CAT(Java, GPX_JNI_CAT(GPX_JNI_CLASS, name))
 static JNIEnv* g_env; static jobject g_obj;
-static jmethodID g_setup, g_frame, g_setVol, g_readFile, g_writeFile, g_playSound, g_exportFile;
+static jmethodID g_setup, g_frame, g_setVol, g_readFile, g_writeFile, g_playSound, g_exportFile, g_openImport;
 static std::string g_dataDir;
 static jintArray g_buf;
-static std::atomic<int> g_quit{0}, g_volInit{-1};
+static std::atomic<int> g_quit{0}, g_volInit{-1}, g_importState{0};
+static std::mutex g_importMu;
+static std::string g_importText;
 struct KeyEv { int k; bool down; };
 static std::mutex g_keyMu;
 static std::vector<KeyEv> g_keyQ;
@@ -138,6 +146,22 @@ class AndroidPlatform : public Platform {
     g_env->CallVoidMethod(g_obj, g_playSound, arr, (jint)s.rate, (jint)s.channels, (jfloat)volume);
     g_env->DeleteLocalRef(arr);
   }
+  bool requestImport() override {
+    if (!g_env || !g_obj || !g_openImport) return false;
+    g_importState = 0;
+    { std::lock_guard<std::mutex> lk(g_importMu); g_importText.clear(); }
+    g_env->CallVoidMethod(g_obj, g_openImport);
+    return true;
+  }
+  int pollImport(std::string& text) override {
+    int st = g_importState.exchange(0);
+    if (st == 1) {
+      std::lock_guard<std::mutex> lk(g_importMu);
+      text = g_importText;
+      g_importText.clear();
+    }
+    return st;
+  }
 
  private:
   struct Active { int id; float x, y; };
@@ -152,7 +176,7 @@ std::unique_ptr<Platform> Platform::create(const char*, int w, int h) {
 }
 }
 extern "C" {
-JNIEXPORT void JNICALL Java_com_virtix_pyxora_PyxoraActivity_nativeRun(JNIEnv* e, jobject o) {
+JNIEXPORT void JNICALL GPX_JNI_FN(nativeRun)(JNIEnv* e, jobject o) {
   g_env = e; g_obj = o; jclass k = e->GetObjectClass(o);
   g_setup = e->GetMethodID(k, "setup", "(II)[I"); g_frame = e->GetMethodID(k, "frame", "()V");
   g_setVol = e->GetMethodID(k, "setVolCursor", "(Z)V");
@@ -160,6 +184,7 @@ JNIEXPORT void JNICALL Java_com_virtix_pyxora_PyxoraActivity_nativeRun(JNIEnv* e
   g_writeFile = e->GetMethodID(k, "writeFile", "(Ljava/lang/String;[B)Z");
   g_exportFile = e->GetMethodID(k, "exportFile", "(Ljava/lang/String;[B)Z");
   g_playSound = e->GetMethodID(k, "playSound", "([BIIF)V");
+  g_openImport = e->GetMethodID(k, "openImport", "()V");
   jmethodID getVol = e->GetMethodID(k, "getVolCursor", "()Z");
   if (getVol) g_volInit = e->CallBooleanMethod(o, getVol) ? 1 : 0;
   jmethodID getDir = e->GetMethodID(k, "getFilesDirPath", "()Ljava/lang/String;");
@@ -172,22 +197,33 @@ JNIEXPORT void JNICALL Java_com_virtix_pyxora_PyxoraActivity_nativeRun(JNIEnv* e
     }
   }
   g_quit = 0;
+  g_importState = 0;
+  { std::lock_guard<std::mutex> lk(g_importMu); g_importText.clear(); }
   { std::lock_guard<std::mutex> lk(g_keyMu); g_keyQ.clear(); }
   { std::lock_guard<std::mutex> lk(g_touchMu); g_touchQ.clear(); }
   pyxora_main();
 }
-JNIEXPORT void JNICALL Java_com_virtix_pyxora_PyxoraActivity_nativeTouch(JNIEnv*, jclass, jint a, jfloat x, jfloat y) {
+JNIEXPORT void JNICALL GPX_JNI_FN(nativeTouch)(JNIEnv*, jclass, jint a, jfloat x, jfloat y) {
   int act = a == 0 ? 0 : (a == 2 ? 2 : 1);
   std::lock_guard<std::mutex> lk(g_touchMu);
   g_touchQ.push_back({0, act, x, y});
 }
-JNIEXPORT void JNICALL Java_com_virtix_pyxora_PyxoraActivity_nativeTouchId(JNIEnv*, jclass, jint id, jint action, jfloat x, jfloat y) {
+JNIEXPORT void JNICALL GPX_JNI_FN(nativeTouchId)(JNIEnv*, jclass, jint id, jint action, jfloat x, jfloat y) {
   std::lock_guard<std::mutex> lk(g_touchMu);
   g_touchQ.push_back({(int)id, (int)action, x, y});
 }
-JNIEXPORT void JNICALL Java_com_virtix_pyxora_PyxoraActivity_nativeKey(JNIEnv*, jclass, jint k, jboolean down) {
+JNIEXPORT void JNICALL GPX_JNI_FN(nativeKey)(JNIEnv*, jclass, jint k, jboolean down) {
   std::lock_guard<std::mutex> lk(g_keyMu);
   g_keyQ.push_back({(int)k, down != 0});
 }
-JNIEXPORT void JNICALL Java_com_virtix_pyxora_PyxoraActivity_nativeQuit(JNIEnv*, jclass) { g_quit = 1; }
+JNIEXPORT void JNICALL GPX_JNI_FN(nativeQuit)(JNIEnv*, jclass) { g_quit = 1; }
+JNIEXPORT void JNICALL GPX_JNI_FN(nativeImportResult)(JNIEnv* e, jclass, jint status, jstring text) {
+  std::lock_guard<std::mutex> lk(g_importMu);
+  g_importText.clear();
+  if (status == 1 && text) {
+    const char* c = e->GetStringUTFChars(text, nullptr);
+    if (c) { g_importText = c; e->ReleaseStringUTFChars(text, c); }
+  }
+  g_importState = status == 1 ? 1 : -1;
+}
 }

@@ -1,0 +1,935 @@
+// Copyright (c) 2026 VIRTIX STUDIO. Tous droits réservés.
+// Socle 2.5D isométrique partagé : scène .gpx25, rendu trié en profondeur,
+// gameplay saut/attaque/dash et sérialisation texte.
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <iomanip>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "pyxora.hpp"
+
+namespace pyx {
+namespace g25 {
+
+constexpr int MAX_COLS = 32, MAX_ROWS = 32, MAX_H = 6;
+constexpr int TILE_COUNT = 5, OBJ_COUNT = 5;
+
+enum TileKind { Grass = 0, Stone = 1, Wood = 2, Water = 3, Lava = 4 };
+enum ObjType { Spawn = 0, Coin = 1, Slime = 2, Crate = 3, Goal = 4 };
+
+inline const char* tileName(int k) {
+  switch (k) {
+    case Grass: return "HERBE";
+    case Stone: return "PIERRE";
+    case Wood: return "BOIS";
+    case Water: return "EAU";
+    case Lava: return "LAVE";
+    default: return "?";
+  }
+}
+
+inline const char* objName(int t) {
+  switch (t) {
+    case Spawn: return "DEPART";
+    case Coin: return "PIECE";
+    case Slime: return "SLIME";
+    case Crate: return "CAISSE";
+    case Goal: return "SORTIE";
+    default: return "?";
+  }
+}
+
+struct Scene {
+  struct Obj {
+    int type = Coin;
+    float x = 0, y = 0;
+  };
+  std::string name = "NIVEAU 1";
+  int cols = 12, rows = 12;
+  std::vector<uint8_t> tile, height;
+  std::vector<Obj> objs;
+
+  Scene() { resize(12, 12); }
+  bool inside(int c, int r) const { return c >= 0 && r >= 0 && c < cols && r < rows; }
+  void resize(int c, int r, int kind = Grass, int h = 0) {
+    cols = std::clamp(c, 1, MAX_COLS);
+    rows = std::clamp(r, 1, MAX_ROWS);
+    tile.assign(size_t(cols) * rows, uint8_t(std::clamp(kind, 0, TILE_COUNT - 1)));
+    height.assign(size_t(cols) * rows, uint8_t(std::clamp(h, 0, MAX_H)));
+    objs.clear();
+  }
+  int idx(int c, int r) const { return r * cols + c; }
+  int kindAt(int c, int r) const { return inside(c, r) ? tile[size_t(idx(c, r))] : int(Grass); }
+  int heightAt(int c, int r) const { return inside(c, r) ? height[size_t(idx(c, r))] : 0; }
+  void setTile(int c, int r, int kind, int h) {
+    if (!inside(c, r)) return;
+    tile[size_t(idx(c, r))] = uint8_t(std::clamp(kind, 0, TILE_COUNT - 1));
+    height[size_t(idx(c, r))] = uint8_t(std::clamp(h, 0, MAX_H));
+  }
+  void addObj(int type, float x, float y) {
+    objs.push_back({std::clamp(type, 0, OBJ_COUNT - 1), x, y});
+  }
+  int count(int type) const {
+    int n = 0;
+    for (const auto& o : objs) if (o.type == type) ++n;
+    return n;
+  }
+  int maxHeight() const {
+    int m = 0;
+    for (uint8_t h : height) m = std::max(m, int(h));
+    return m;
+  }
+  float floorAt(float wx, float wy) const {
+    return float(heightAt(int(std::floor(wx)), int(std::floor(wy))));
+  }
+  bool walkable(int c, int r) const {
+    if (!inside(c, r)) return false;
+    int k = kindAt(c, r);
+    return k != Water && k != Lava;
+  }
+};
+
+inline Scene makeStarterScene() {
+  Scene s;
+  s.name = "VALLEE ISO";
+  s.resize(12, 12, Grass, 0);
+  // Sentier en pierre et tour de guet en bois.
+  for (int c = 3; c <= 6; ++c) s.setTile(c, 8, Stone, 0);
+  s.setTile(5, 6, Stone, 0);
+  s.setTile(5, 7, Stone, 0);
+  // Plateau de pierre a deux niveaux.
+  for (int r = 1; r <= 3; ++r)
+    for (int c = 1; c <= 3; ++c) s.setTile(c, r, Stone, 1);
+  s.setTile(1, 1, Stone, 2);
+  s.setTile(2, 1, Stone, 2);
+  s.setTile(1, 2, Stone, 2);
+  // Tour en bois.
+  for (int c = 7; c <= 9; ++c) s.setTile(c, 2, Wood, 1);
+  s.setTile(8, 1, Wood, 2);
+  // Mare et pont de bois.
+  s.setTile(7, 7, Water, 0);
+  s.setTile(9, 7, Water, 0);
+  s.setTile(8, 7, Wood, 0);
+  s.setTile(7, 8, Water, 0);
+  s.setTile(8, 8, Water, 0);
+  s.setTile(9, 8, Water, 0);
+  // Quelques dalles claires.
+  for (int c = 1; c <= 3; ++c) s.setTile(c, 6, Stone, 0);
+  s.setTile(10, 5, Stone, 1);
+  s.setTile(10, 6, Stone, 1);
+  s.addObj(Spawn, 2.5f, 9.5f);
+  s.addObj(Coin, 1.5f, 1.5f);
+  s.addObj(Coin, 3.5f, 2.5f);
+  s.addObj(Coin, 8.5f, 1.5f);
+  s.addObj(Coin, 5.5f, 5.5f);
+  s.addObj(Coin, 11.5f, 8.5f);
+  s.addObj(Coin, 10.5f, 5.5f);
+  s.addObj(Slime, 5.5f, 6.5f);
+  s.addObj(Slime, 10.5f, 9.5f);
+  s.addObj(Slime, 6.5f, 4.5f);
+  s.addObj(Crate, 6.5f, 6.5f);
+  s.addObj(Crate, 10.5f, 7.5f);
+  s.addObj(Goal, 10.5f, 1.5f);
+  return s;
+}
+
+// ------------------------------------------------------------- format texte
+inline std::string cleanName(const std::string& n) {
+  std::string out;
+  for (char c : n) {
+    if (c == '\n' || c == '\r') c = ' ';
+    if (size_t(out.size()) >= 40) break;
+    out.push_back(c);
+  }
+  size_t a = out.find_first_not_of(" \t");
+  if (a == std::string::npos) return "NIVEAU";
+  size_t b = out.find_last_not_of(" \t");
+  out = out.substr(a, b - a + 1);
+  return out.empty() ? "NIVEAU" : out;
+}
+
+inline std::string serialize(const Scene& s) {
+  std::ostringstream o;
+  o << "GPX25 1\n";
+  o << "NAME " << cleanName(s.name) << "\n";
+  o << "SIZE " << s.cols << " " << s.rows << "\n";
+  for (int r = 0; r < s.rows; ++r)
+    for (int c = 0; c < s.cols; ++c) {
+      int k = s.kindAt(c, r), h = s.heightAt(c, r);
+      if (k != Grass || h != 0) o << "T " << c << " " << r << " " << k << " " << h << "\n";
+    }
+  o << std::fixed << std::setprecision(2);
+  for (const auto& b : s.objs)
+    o << "OBJ " << b.type << " " << b.x << " " << b.y << "\n";
+  o << "END\n";
+  return o.str();
+}
+
+inline bool parse(const std::string& text, Scene& out) {
+  std::istringstream in(text);
+  std::string line;
+  if (!std::getline(in, line)) return false;
+  if (!line.empty() && line.back() == '\r') line.pop_back();
+  if (line != "GPX25 1") return false;
+  Scene tmp;
+  bool sizeSet = false, ended = false;
+  int objs = 0;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.find_first_not_of(" \t") == std::string::npos) continue;
+    std::istringstream ls(line);
+    std::string tag;
+    if (!(ls >> tag)) continue;
+    if (tag == "NAME") {
+      std::string rest;
+      std::getline(ls, rest);
+      tmp.name = cleanName(rest);
+    } else if (tag == "SIZE") {
+      int c = 0, r = 0;
+      if (sizeSet || !(ls >> c >> r) || c < 1 || c > MAX_COLS || r < 1 || r > MAX_ROWS) return false;
+      tmp.resize(c, r);
+      sizeSet = true;
+    } else if (tag == "T") {
+      int c = 0, r = 0, k = 0, h = 0;
+      if (!sizeSet || !(ls >> c >> r >> k >> h)) return false;
+      if (!tmp.inside(c, r) || k < 0 || k >= TILE_COUNT || h < 0 || h > MAX_H) return false;
+      tmp.setTile(c, r, k, h);
+    } else if (tag == "OBJ") {
+      int type = 0;
+      float x = 0, y = 0;
+      if (!sizeSet || !(ls >> type >> x >> y)) return false;
+      if (type < 0 || type >= OBJ_COUNT || !std::isfinite(x) || !std::isfinite(y)) return false;
+      if (x < 0 || x > float(tmp.cols) || y < 0 || y > float(tmp.rows)) return false;
+      if (++objs > 2000) return false;
+      tmp.addObj(type, x, y);
+    } else if (tag == "END") {
+      ended = true;
+      break;
+    } else {
+      return false;
+    }
+  }
+  if (!sizeSet || !ended) return false;
+  out = std::move(tmp);
+  return true;
+}
+
+// ---------------------------------------------------------- projection iso
+struct P25 {
+  float x = 0, y = 0;
+};
+struct View25 {
+  float scale = 1, ox = 0, oy = 0;
+};
+constexpr float HW = 32.f, HH = 16.f, ZH = 26.f;
+
+inline P25 project(const View25& v, float wx, float wy, float z = 0) {
+  float hw = HW * v.scale, hh = HH * v.scale, zh = ZH * v.scale;
+  return {v.ox + (wx - wy) * hw, v.oy + (wx + wy) * hh - z * zh};
+}
+
+inline View25 viewInRect(const Scene& s, float x, float y, float w, float h, float margin = 16) {
+  View25 v;
+  int mh = s.maxHeight();
+  float spanW = float(s.cols + s.rows) * HW;
+  float spanH = float(s.cols + s.rows) * HH + float(mh) * ZH;
+  float availW = std::max(40.f, w - 2 * margin);
+  float availH = std::max(40.f, h - 2 * margin);
+  v.scale = std::clamp(std::min(availW / spanW, availH / spanH), 0.18f, 1.7f);
+  v.ox = x + w * 0.5f + float(s.rows - s.cols) * HW * 0.5f * v.scale;
+  float top = y + margin + (availH - spanH * v.scale) * 0.5f;
+  v.oy = top + float(mh) * ZH * v.scale;
+  return v;
+}
+
+inline void quad(Pyxora& g, const P25& a, const P25& b, const P25& c, const P25& d, Color col) {
+  g.tri(a.x, a.y, b.x, b.y, c.x, c.y, col);
+  g.tri(a.x, a.y, c.x, c.y, d.x, d.y, col);
+}
+
+inline Color shade(Color c, float f, int add = 0) {
+  auto ch = [&](int v) { return uint8_t(std::clamp(int(float(v) * f) + add, 0, 255)); };
+  return {ch(c.r), ch(c.g), ch(c.b), c.a};
+}
+
+inline Color tileTopColor(int kind) {
+  switch (kind) {
+    case Stone: return rgb(150, 156, 172);
+    case Wood: return rgb(176, 126, 78);
+    case Water: return rgb(54, 136, 220);
+    case Lava: return rgb(232, 92, 48);
+    default: return rgb(104, 178, 86);
+  }
+}
+
+inline Color objColor(int type) {
+  switch (type) {
+    case Spawn: return rgb(96, 208, 132);
+    case Coin: return rgb(250, 210, 54);
+    case Slime: return rgb(214, 82, 154);
+    case Crate: return rgb(190, 134, 74);
+    case Goal: return rgb(72, 214, 228);
+    default: return colors::white;
+  }
+}
+
+inline void drawTile(Pyxora& g, const Scene& s, int c, int r, const View25& v) {
+  int kind = s.kindAt(c, r), h = s.heightAt(c, r);
+  P25 a = project(v, float(c), float(r), float(h));
+  P25 b = project(v, float(c + 1), float(r), float(h));
+  P25 cc = project(v, float(c + 1), float(r + 1), float(h));
+  P25 d = project(v, float(c), float(r + 1), float(h));
+  Color top = tileTopColor(kind);
+  if (h > 0) {
+    P25 b0 = project(v, float(c + 1), float(r), 0);
+    P25 c0 = project(v, float(c + 1), float(r + 1), 0);
+    P25 d0 = project(v, float(c), float(r + 1), 0);
+    Color sideR = shade(top, 0.58f, -8);
+    Color sideL = shade(top, 0.76f, -4);
+    if (kind == Water) { sideR = rgb(28, 92, 166); sideL = rgb(38, 112, 192); }
+    else if (kind == Lava) { sideR = rgb(146, 42, 24); sideL = rgb(190, 62, 30); }
+    quad(g, b, cc, c0, b0, sideR);
+    quad(g, d, cc, c0, d0, sideL);
+    // Arête lumineuse sur le dessus.
+    g.line(cc.x, cc.y, c0.x, c0.y, rgb(8, 10, 18, 70));
+  }
+  float checker = ((c + r) & 1) ? 0.93f : 1.0f;
+  top = shade(top, checker + std::min(h, 4) * 0.025f);
+  quad(g, a, b, cc, d, top);
+  // Détails discrets pour distinguer les terrains.
+  P25 e0 = project(v, float(c) + 0.5f, float(r) + 0.5f, float(h));
+  float sc = v.scale;
+  if (kind == Grass) {
+    g.line(e0.x - 7 * sc, e0.y - 1 * sc, e0.x - 2 * sc, e0.y + 2 * sc, rgb(70, 144, 62, 110));
+    g.line(e0.x + 3 * sc, e0.y + 2 * sc, e0.x + 8 * sc, e0.y - 2 * sc, rgb(70, 144, 62, 90));
+  } else if (kind == Stone) {
+    g.line(e0.x - 9 * sc, e0.y - 2 * sc, e0.x - 1 * sc, e0.y + 1 * sc, rgb(102, 108, 126, 120));
+    g.line(e0.x - 1 * sc, e0.y + 1 * sc, e0.x + 5 * sc, e0.y - 2 * sc, rgb(102, 108, 126, 90));
+  } else if (kind == Wood) {
+    g.line(e0.x - 12 * sc, e0.y, e0.x + 12 * sc, e0.y, rgb(112, 74, 42, 150));
+    g.line(e0.x - 5 * sc, e0.y - 4 * sc, e0.x - 5 * sc, e0.y + 4 * sc, rgb(112, 74, 42, 100));
+    g.line(e0.x + 6 * sc, e0.y - 4 * sc, e0.x + 6 * sc, e0.y + 4 * sc, rgb(112, 74, 42, 100));
+  } else if (kind == Water) {
+    float ph = float(c + r) * 0.7f;
+    g.line(e0.x - 14 * sc, e0.y - 2 * sc, e0.x - 4 * sc, e0.y + 2 * sc, rgb(172, 224, 255, 140));
+    g.line(e0.x + 3 * sc, e0.y + 3 * sc, e0.x + 13 * sc, e0.y - 1 * sc, rgb(172, 224, 255, 110));
+    (void)ph;
+  } else if (kind == Lava) {
+    g.line(e0.x - 10 * sc, e0.y - 1 * sc, e0.x - 2 * sc, e0.y + 2 * sc, rgb(255, 196, 72, 190));
+    g.line(e0.x + 2 * sc, e0.y + 1 * sc, e0.x + 11 * sc, e0.y - 2 * sc, rgb(255, 160, 54, 150));
+  }
+  Color edge = rgb(8, 10, 18, 60);
+  g.line(a.x, a.y, b.x, b.y, edge);
+  g.line(b.x, b.y, cc.x, cc.y, edge);
+  g.line(cc.x, cc.y, d.x, d.y, edge);
+  g.line(d.x, d.y, a.x, a.y, edge);
+}
+
+inline void drawShadow(Pyxora& g, const View25& v, float wx, float wy, float floorZ, float radius, int alpha = 80) {
+  P25 p = project(v, wx, wy, floorZ + 0.01f);
+  g.ellipse(p.x, p.y + 2.f * v.scale, radius * v.scale, radius * 0.5f * v.scale, rgb(7, 9, 16, alpha));
+}
+
+// Cube isométrique utilisé pour les caisses et les objets d'éditeur.
+inline void drawBox(Pyxora& g, const View25& v, float wx, float wy, float baseZ, float half, float height,
+                    Color top, Color left, Color right) {
+  P25 a = project(v, wx - half, wy - half, baseZ + height);
+  P25 b = project(v, wx + half, wy - half, baseZ + height);
+  P25 c = project(v, wx + half, wy + half, baseZ + height);
+  P25 d = project(v, wx - half, wy + half, baseZ + height);
+  P25 b0 = project(v, wx + half, wy - half, baseZ);
+  P25 c0 = project(v, wx + half, wy + half, baseZ);
+  P25 d0 = project(v, wx - half, wy + half, baseZ);
+  quad(g, b, c, c0, b0, right);
+  quad(g, d, c, c0, d0, left);
+  quad(g, a, b, c, d, top);
+  Color edge = rgb(20, 18, 26, 145);
+  g.line(a.x, a.y, b.x, b.y, edge);
+  g.line(b.x, b.y, c.x, c.y, edge);
+  g.line(c.x, c.y, d.x, d.y, edge);
+  g.line(d.x, d.y, a.x, a.y, edge);
+  g.line(c.x, c.y, c0.x, c0.y, edge);
+}
+
+inline void drawCoin(Pyxora& g, const View25& v, float wx, float wy, float floorZ, float time, float phase) {
+  float bob = 0.36f + std::sin(time * 4.3f + phase) * 0.06f;
+  drawShadow(g, v, wx, wy, floorZ, 7.f, 70);
+  P25 p = project(v, wx, wy, floorZ + bob);
+  float s = v.scale;
+  g.ellipse(p.x, p.y - 8 * s, 7.5f * s, 10.5f * s, rgb(178, 122, 26));
+  g.ellipse(p.x, p.y - 8 * s, 5.6f * s, 8.5f * s, rgb(250, 210, 54));
+  g.ellipse(p.x, p.y - 8 * s, 2.2f * s, 4.2f * s, rgb(255, 242, 176));
+  g.line(p.x - 1 * s, p.y - 14 * s, p.x - 1 * s, p.y - 3 * s, rgb(255, 248, 208, 200));
+}
+
+inline void drawSlime(Pyxora& g, const View25& v, float wx, float wy, float floorZ, float time, float phase) {
+  bool dead = floorZ < -0.5f;
+  (void)dead;
+  drawShadow(g, v, wx, wy, floorZ, 13.f, 75);
+  float s = v.scale;
+  float squish = 1.f + std::sin(time * 6.f + phase) * 0.07f;
+  P25 p = project(v, wx, wy, floorZ);
+  float cy = p.y - 9 * s;
+  g.ellipse(p.x, cy, 15 * s / squish, 12 * s * squish, rgb(148, 42, 112));
+  g.ellipse(p.x, cy - 2 * s, 13 * s / squish, 10 * s * squish, rgb(216, 82, 158));
+  g.ellipse(p.x - 4 * s, cy - 5 * s, 4 * s, 2.4f * s, rgb(255, 184, 226, 170));
+  g.circle(p.x - 5 * s, cy - 2 * s, 2.4f * s, rgb(20, 16, 28));
+  g.circle(p.x + 5 * s, cy - 2 * s, 2.4f * s, rgb(20, 16, 28));
+  g.circle(p.x - 5.8f * s, cy - 2.8f * s, 0.8f * s, colors::white);
+  g.circle(p.x + 4.2f * s, cy - 2.8f * s, 0.8f * s, colors::white);
+}
+
+inline void drawCrate(Pyxora& g, const View25& v, float wx, float wy, float floorZ) {
+  drawShadow(g, v, wx, wy, floorZ, 13.f, 76);
+  drawBox(g, v, wx, wy, floorZ, 0.27f, 0.56f, rgb(204, 150, 86), rgb(132, 88, 48), rgb(158, 106, 58));
+  P25 a = project(v, wx - 0.27f, wy, floorZ + 0.56f);
+  P25 b = project(v, wx + 0.27f, wy, floorZ + 0.56f);
+  g.line(a.x, a.y, b.x, b.y, rgb(104, 66, 34, 190));
+  P25 c = project(v, wx, wy - 0.27f, floorZ + 0.56f);
+  P25 d = project(v, wx, wy + 0.27f, floorZ + 0.56f);
+  g.line(c.x, c.y, d.x, d.y, rgb(104, 66, 34, 160));
+}
+
+inline void drawGoal(Pyxora& g, const View25& v, float wx, float wy, float floorZ, float time) {
+  drawShadow(g, v, wx, wy, floorZ, 17.f, 80);
+  float s = v.scale;
+  P25 p = project(v, wx, wy, floorZ);
+  float pulse = 1.f + std::sin(time * 3.2f) * 0.06f;
+  g.ellipse(p.x, p.y - 24 * s, 23 * s * pulse, 31 * s * pulse, rgb(36, 96, 120));
+  g.ellipse(p.x, p.y - 24 * s, 19 * s * pulse, 27 * s * pulse, rgb(72, 214, 228));
+  g.ellipse(p.x, p.y - 23 * s, 13 * s * pulse, 21 * s * pulse, rgb(16, 30, 52));
+  g.ellipse(p.x, p.y - 22 * s, 8 * s, 15 * s, rgb(160, 244, 250, 170));
+  g.ellipse(p.x, p.y - 4 * s, 17 * s, 5 * s, rgb(86, 224, 236, 100));
+}
+
+inline void drawSpawnMarker(Pyxora& g, const View25& v, float wx, float wy, float floorZ) {
+  drawShadow(g, v, wx, wy, floorZ, 9.f, 65);
+  float s = v.scale;
+  P25 p = project(v, wx, wy, floorZ);
+  g.line(p.x, p.y, p.x, p.y - 42 * s, rgb(226, 232, 244));
+  P25 top{p.x, p.y - 42 * s};
+  g.tri(top.x, top.y, top.x + 22 * s, top.y + 8 * s, top.x, top.y + 16 * s, rgb(86, 208, 132));
+  g.circle(p.x, p.y, 5 * s, rgb(86, 208, 132));
+  g.circle(p.x, p.y, 2 * s, rgb(216, 255, 228));
+}
+
+inline void drawPlayerShape(Pyxora& g, const View25& v, float wx, float wy, float floorZ, float jumpZ,
+                            float faceSX, float faceSY, float attackT, float dashT, float invuln) {
+  drawShadow(g, v, wx, wy, floorZ, 12.f, std::clamp(int(92 - jumpZ * 42), 35, 92));
+  P25 p = project(v, wx, wy, floorZ + jumpZ);
+  float s = v.scale;
+  int alpha = (invuln > 0 && int(invuln * 24.f) % 2 == 0) ? 130 : 255;
+  Color skin{244, 198, 150, uint8_t(alpha)};
+  Color blue{72, 126, 232, uint8_t(alpha)};
+  Color blueDark{42, 84, 176, uint8_t(alpha)};
+  Color pants{44, 50, 72, uint8_t(alpha)};
+  Color boot{28, 30, 42, uint8_t(alpha)};
+  float kick = jumpZ > 0.05f ? 3.f * s : 0.f;
+  // Jambes et bottes.
+  g.rect(p.x - 8 * s, p.y - 13 * s - kick, 6 * s, 11 * s, pants);
+  g.rect(p.x + 2 * s, p.y - 13 * s - kick, 6 * s, 11 * s, pants);
+  g.rect(p.x - 9 * s, p.y - 4 * s - kick, 8 * s, 4 * s, boot);
+  g.rect(p.x + 1 * s, p.y - 4 * s - kick, 8 * s, 4 * s, boot);
+  // Torse.
+  g.rect(p.x - 10 * s, p.y - 31 * s, 20 * s, 19 * s, blue);
+  g.rect(p.x - 10 * s, p.y - 16 * s, 20 * s, 4 * s, blueDark);
+  g.rect(p.x - 2 * s, p.y - 31 * s, 4 * s, 19 * s, rgb(124, 170, 250, uint8_t(alpha)));
+  // Bras.
+  g.rect(p.x - 15 * s, p.y - 28 * s, 5 * s, 14 * s, blueDark);
+  g.rect(p.x + 10 * s, p.y - 28 * s, 5 * s, 14 * s, blueDark);
+  g.circle(p.x - 12.5f * s, p.y - 14 * s, 3.f * s, skin);
+  g.circle(p.x + 12.5f * s, p.y - 14 * s, 3.f * s, skin);
+  // Tete et casque.
+  g.circle(p.x, p.y - 40 * s, 9.5f * s, skin);
+  g.rect(p.x - 10 * s, p.y - 51 * s, 20 * s, 6 * s, rgb(238, 84, 72, uint8_t(alpha)));
+  g.rect(p.x - 7 * s, p.y - 47 * s, 14 * s, 4 * s, rgb(190, 54, 54, uint8_t(alpha)));
+  g.circle(p.x - 3.6f * s, p.y - 39 * s, 1.4f * s, rgb(24, 22, 32, uint8_t(alpha)));
+  g.circle(p.x + 3.6f * s, p.y - 39 * s, 1.4f * s, rgb(24, 22, 32, uint8_t(alpha)));
+  // Epee au repos.
+  if (attackT <= 0 && dashT <= 0) {
+    g.line(p.x + 13 * s, p.y - 12 * s, p.x + 17 * s, p.y - 34 * s, rgb(214, 222, 236, uint8_t(alpha)));
+  }
+  // Attaque : arc lumineux dans la direction du regard.
+  if (attackT > 0) {
+    float len = std::sqrt(faceSX * faceSX + faceSY * faceSY);
+    if (len < 0.01f) { faceSX = 0; faceSY = 1; len = 1; }
+    float dx = faceSX / len, dy = faceSY / len;
+    float px = -dy, py = dx;
+    P25 c = project(v, wx, wy, floorZ + jumpZ + 0.25f);
+    float r = 28.f * s;
+    for (int i = -2; i <= 2; ++i) {
+      float off = float(i) * 5.f * s;
+      float swing = float(i) * 0.22f;
+      g.line(c.x + dx * (r - 10 * s) + px * (off - 8 * s * swing),
+             c.y + dy * (r - 10 * s) + py * (off - 8 * s * swing),
+             c.x + dx * (r + 12 * s) + px * off,
+             c.y + dy * (r + 12 * s) + py * off,
+             i == 0 ? rgb(255, 246, 206) : rgb(255, 190, 82, 190));
+    }
+  }
+  if (dashT > 0) {
+    for (int i = 1; i <= 3; ++i) {
+      g.line(p.x - 20 * s * i, p.y - 18 * s - i * 5 * s, p.x - 34 * s * i, p.y - 18 * s - i * 5 * s,
+             rgb(120, 210, 255, 120 - i * 24));
+    }
+  }
+}
+
+// ---------------------------------------------------------- runtime 2.5D
+enum EventBits {
+  EvJump = 1, EvAttack = 2, EvDash = 4, EvCoin = 8, EvHit = 16,
+  EvEnemy = 32, EvCrate = 64, EvWin = 128, EvLose = 256
+};
+
+struct Game25 {
+  struct Rt {
+    Scene::Obj o;
+    bool active = true;
+    float ox = 0, oy = 0, phase = 0, dx = 1, dy = 0;
+  };
+  Scene scene;
+  std::vector<Rt> rts;
+  float px = 0.5f, py = 0.5f, jumpZ = 0, vz = 0, floorZ = 0;
+  float safeX = 0.5f, safeY = 0.5f;
+  float fgx = 0, fgy = 1;
+  float dashDX = 0, dashDY = 1;
+  bool grounded = true, dashActive = false;
+  int hearts = 3, score = 0, coinsTotal = 0, coinsGot = 0, slimesTotal = 0;
+  bool hasSpawn = false, hasGoal = false, won = false, lost = false;
+  float invuln = 0, attackT = 0, attackCd = 0, dashT = 0, dashCd = 0, time = 0;
+  uint32_t events = 0;
+
+  void reset(const Scene& s) {
+    scene = s;
+    rts.clear();
+    coinsTotal = coinsGot = slimesTotal = 0;
+    hasSpawn = hasGoal = false;
+    hearts = 3; score = 0;
+    won = lost = false;
+    jumpZ = vz = floorZ = invuln = attackT = attackCd = dashT = dashCd = 0;
+    grounded = true; dashActive = false;
+    fgx = 0; fgy = 1;
+    time = 0; events = 0;
+    float sx = 0.5f, sy = 0.5f;
+    for (size_t i = 0; i < s.objs.size(); ++i) {
+      const auto& o = s.objs[i];
+      Rt r;
+      r.o = o;
+      r.ox = o.x; r.oy = o.y; r.phase = float(i) * 1.37f;
+      float a = r.phase * 1.9f;
+      r.dx = std::cos(a); r.dy = std::sin(a);
+      if (o.type == Spawn && !hasSpawn) { sx = o.x; sy = o.y; hasSpawn = true; }
+      if (o.type == Coin) ++coinsTotal;
+      if (o.type == Slime) ++slimesTotal;
+      if (o.type == Goal) hasGoal = true;
+      rts.push_back(r);
+    }
+    if (!hasSpawn) {
+      // Repli : premiere case marchable.
+      for (int r = 0; r < scene.rows && !hasSpawn; ++r)
+        for (int c = 0; c < scene.cols; ++c)
+          if (scene.walkable(c, r)) { sx = c + 0.5f; sy = r + 0.5f; hasSpawn = true; break; }
+    }
+    px = sx; py = sy; safeX = sx; safeY = sy;
+    floorZ = scene.floorAt(px, py);
+  }
+
+  uint32_t takeEvents() {
+    uint32_t e = events;
+    events = 0;
+    return e;
+  }
+
+  int cellKindAt(float x, float y) const { return scene.kindAt(int(std::floor(x)), int(std::floor(y))); }
+  float cellHeightAt(float x, float y) const { return scene.floorAt(x, y); }
+
+  int crateNear(float x, float y, float* cxOut = nullptr, float* cyOut = nullptr) const {
+    for (size_t i = 0; i < rts.size(); ++i) {
+      const Rt& r = rts[i];
+      if (!r.active || r.o.type != Crate) continue;
+      float dx = r.o.x - x, dy = r.o.y - y;
+      if (dx * dx + dy * dy < 0.30f) {
+        if (cxOut) *cxOut = r.o.x;
+        if (cyOut) *cyOut = r.o.y;
+        return int(i);
+      }
+    }
+    return -1;
+  }
+
+  bool pointBlockedByCrate(float x, float y) const { return crateNear(x, y) >= 0; }
+
+  bool canEnter(float nx, float ny, float jz, bool breakCrate) {
+    if (nx < 0.24f || ny < 0.24f || nx > float(scene.cols) - 0.24f || ny > float(scene.rows) - 0.24f)
+      return false;
+    int c = int(std::floor(nx)), r = int(std::floor(ny));
+    if (!scene.inside(c, r)) return false;
+    int k = scene.kindAt(c, r);
+    if ((k == Water || k == Lava) && jz < 0.30f) return false;
+    int curH = scene.heightAt(int(std::floor(px)), int(std::floor(py)));
+    int nh = scene.heightAt(c, r);
+    if (nh > curH + 1) return false;
+    int ci = crateNear(nx, ny);
+    if (ci >= 0) {
+      if (breakCrate && dashT > 0) {
+        rts[size_t(ci)].active = false;
+        score += 50;
+        events |= EvCrate;
+        return true;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  void stepMove(float dx, float dy, bool breakCrate) {
+    if (dx != 0) {
+      float nx = px + dx;
+      if (canEnter(nx, py, jumpZ, breakCrate)) px = nx;
+    }
+    if (dy != 0) {
+      float ny = py + dy;
+      if (canEnter(px, ny, jumpZ, breakCrate)) py = ny;
+    }
+  }
+
+  void hurt(float fromX, float fromY) {
+    if (invuln > 0 || won || lost) return;
+    --hearts;
+    invuln = 1.35f;
+    attackT = 0;
+    events |= EvHit;
+    if (hearts <= 0) {
+      hearts = 0;
+      lost = true;
+      events |= EvLose;
+      return;
+    }
+    float dx = px - fromX, dy = py - fromY;
+    float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 0.001f) { dx = 0; dy = 1; len = 1; }
+    dx /= len; dy /= len;
+    float k = 0.75f;
+    if (canEnter(px + dx * k, py, jumpZ, false)) px += dx * k;
+    if (canEnter(px, py + dy * k, jumpZ, false)) py += dy * k;
+  }
+
+  void melee() {
+    for (auto& r : rts) {
+      if (!r.active) continue;
+      float dx = r.o.x - px, dy = r.o.y - py;
+      float d2 = dx * dx + dy * dy;
+      if (r.o.type == Slime && d2 < 1.15f * 1.15f) {
+        r.active = false;
+        score += 200;
+        events |= EvEnemy;
+      } else if (r.o.type == Crate && d2 < 1.2f * 1.2f) {
+        r.active = false;
+        score += 50;
+        events |= EvCrate;
+      }
+    }
+  }
+
+  void update(float dt, float ix, float iy, bool jumpPressed, bool attackPressed, bool dashPressed) {
+    events = 0;
+    if (won || lost) return;
+    time += dt;
+    invuln = std::max(0.f, invuln - dt);
+    attackT = std::max(0.f, attackT - dt);
+    attackCd = std::max(0.f, attackCd - dt);
+    dashT = std::max(0.f, dashT - dt);
+    dashCd = std::max(0.f, dashCd - dt);
+    dashActive = dashT > 0;
+    // Joystick a l'ecran : droite = +X, bas = +Y ; conversion vers les axes isométriques.
+    ix = std::clamp(ix, -1.f, 1.f);
+    iy = std::clamp(iy, -1.f, 1.f);
+    float dc = (ix + iy) * 0.70710678f;
+    float dr = (-ix + iy) * 0.70710678f;
+    float len = std::sqrt(dc * dc + dr * dr);
+    if (len > 1.f) { dc /= len; dr /= len; len = 1.f; }
+    if (len > 0.12f) {
+      fgx = dc / len; fgy = dr / len;
+    }
+    if (jumpPressed && grounded) {
+      vz = 4.6f;
+      grounded = false;
+      events |= EvJump;
+    }
+    if (attackPressed && attackCd <= 0) {
+      attackT = 0.22f;
+      attackCd = 0.34f;
+      events |= EvAttack;
+      melee();
+    }
+    if (dashPressed && dashCd <= 0) {
+      dashT = 0.18f;
+      dashCd = 0.65f;
+      dashActive = true;
+      dashDX = fgx; dashDY = fgy;
+      invuln = std::max(invuln, 0.22f);
+      events |= EvDash;
+    }
+    float speed = 3.15f;
+    if (dashT > 0) {
+      stepMove(dashDX * 7.8f * dt, dashDY * 7.8f * dt, true);
+    } else if (len > 0.12f) {
+      stepMove(dc * speed * dt, dr * speed * dt, false);
+    }
+    // Saut et gravite.
+    if (!grounded) {
+      jumpZ += vz * dt;
+      vz -= 14.f * dt;
+      if (jumpZ <= 0) {
+        jumpZ = 0; vz = 0; grounded = true;
+        int k = cellKindAt(px, py);
+        if (k == Water || k == Lava) {
+          hurt(px, py + 0.01f);
+          px = safeX; py = safeY;
+          jumpsafe();
+        }
+      }
+    } else {
+      jumpZ = 0;
+    }
+    // Sol lisse et point de reprise.
+    float target = cellHeightAt(px, py);
+    floorZ += (target - floorZ) * std::min(1.f, dt * 14.f);
+    if (std::fabs(target - floorZ) < 0.01f) floorZ = target;
+    if (grounded) {
+      int c = int(std::floor(px)), r = int(std::floor(py));
+      if (scene.walkable(c, r)) { safeX = px; safeY = py; }
+    }
+    // Slimes : patrouille sinusoïdale, contact blessant, dash/attaque lethals.
+    for (auto& r : rts) {
+      if (!r.active || r.o.type != Slime) continue;
+      float patrolSpeed = 0.9f + std::fmod(r.phase, 1.f) * 0.35f;
+      float off = std::sin(time * patrolSpeed) * 1.10f;
+      float nx = r.ox + r.dx * off, ny = r.oy + r.dy * off;
+      bool ok = nx > 0.3f && ny > 0.3f && nx < float(scene.cols) - 0.3f && ny < float(scene.rows) - 0.3f;
+      if (ok) {
+        int c = int(std::floor(nx)), rr = int(std::floor(ny));
+        int k = scene.kindAt(c, rr);
+        if (k == Water || k == Lava) ok = false;
+        if (std::abs(scene.heightAt(c, rr) - scene.heightAt(int(std::floor(r.ox)), int(std::floor(r.oy)))) > 1)
+          ok = false;
+        if (crateNear(nx, ny) >= 0) ok = false;
+      }
+      if (ok) { r.o.x = nx; r.o.y = ny; }
+      float dx = r.o.x - px, dy = r.o.y - py;
+      float d2 = dx * dx + dy * dy;
+      if (d2 < 0.62f * 0.62f) {
+        if (dashT > 0 || attackT > 0) {
+          r.active = false;
+          score += 200;
+          events |= EvEnemy;
+        } else {
+          hurt(r.o.x, r.o.y);
+        }
+      }
+    }
+    // Pieces et sortie.
+    for (auto& r : rts) {
+      if (!r.active) continue;
+      float dx = r.o.x - px, dy = r.o.y - py;
+      float d2 = dx * dx + dy * dy;
+      if (r.o.type == Coin && d2 < 0.55f * 0.55f) {
+        r.active = false;
+        ++coinsGot;
+        score += 100;
+        events |= EvCoin;
+      } else if (r.o.type == Goal && d2 < 0.68f * 0.68f && coinsGot >= coinsTotal) {
+        won = true;
+        score += 500;
+        events |= EvWin;
+      }
+    }
+    if (!won && !lost && !hasGoal) {
+      if (coinsTotal > 0 && coinsGot >= coinsTotal) {
+        won = true;
+        score += 500;
+        events |= EvWin;
+      } else if (coinsTotal == 0 && slimesTotal > 0) {
+        int alive = 0;
+        for (const auto& r : rts) if (r.active && r.o.type == Slime) ++alive;
+        if (alive == 0) {
+          won = true;
+          score += 500;
+          events |= EvWin;
+        }
+      }
+    }
+  }
+
+  void jumpsafe() {
+    jumpZ = 0; vz = 0; grounded = true;
+    floorZ = scene.floorAt(safeX, safeY);
+    px = safeX; py = safeY;
+  }
+
+  int slimesLeft() const {
+    int n = 0;
+    for (const auto& r : rts) if (r.active && r.o.type == Slime) ++n;
+    return n;
+  }
+  bool allCoins() const { return coinsGot >= coinsTotal; }
+  float faceScreenX() const {
+    // Vecteur grille -> ecran iso : (dx - dy, (dx + dy) * 0.5).
+    return fgx - fgy;
+  }
+  float faceScreenY() const { return (fgx + fgy) * 0.5f + 0.01f; }
+
+  std::string objective() const {
+    if (lost) return "PERDU";
+    if (won) return "NIVEAU TERMINE";
+    if (hasGoal && coinsTotal > 0)
+      return "PIECES " + std::to_string(coinsGot) + "/" + std::to_string(coinsTotal) + " PUIS SORTIE";
+    if (hasGoal) return "ATTEINS LA SORTIE";
+    if (coinsTotal > 0) return "COLLECTE " + std::to_string(coinsGot) + "/" + std::to_string(coinsTotal) + " PIECES";
+    if (slimesTotal > 0)
+      return "VAINCS " + std::to_string(slimesTotal - slimesLeft()) + "/" + std::to_string(slimesTotal) + " SLIMES";
+    return "EXPLORE";
+  }
+};
+
+// ------------------------------------------------------------- picking iso
+inline bool pointInTri(float px, float py, const P25& a, const P25& b, const P25& c) {
+  float d1 = (px - b.x) * (a.y - b.y) - (a.x - b.x) * (py - b.y);
+  float d2 = (px - c.x) * (b.y - c.y) - (b.x - c.x) * (py - c.y);
+  float d3 = (px - a.x) * (c.y - a.y) - (c.x - a.x) * (py - a.y);
+  bool neg = d1 < 0 || d2 < 0 || d3 < 0;
+  bool pos = d1 > 0 || d2 > 0 || d3 > 0;
+  return !(neg && pos);
+}
+
+inline bool pointInQuad(float px, float py, const P25& a, const P25& b, const P25& c, const P25& d) {
+  return pointInTri(px, py, a, b, c) || pointInTri(px, py, a, c, d);
+}
+
+// Strict : exclut les aretes, pour ne pas voler le clic d'une case voisine.
+inline bool pointInTriStrict(float px, float py, const P25& a, const P25& b, const P25& c) {
+  float d1 = (px - b.x) * (a.y - b.y) - (a.x - b.x) * (py - b.y);
+  float d2 = (px - c.x) * (b.y - c.y) - (b.x - c.x) * (py - c.y);
+  float d3 = (px - a.x) * (c.y - a.y) - (c.x - a.x) * (py - a.y);
+  return (d1 > 0 && d2 > 0 && d3 > 0) || (d1 < 0 && d2 < 0 && d3 < 0);
+}
+
+inline bool pointInQuadStrict(float px, float py, const P25& a, const P25& b, const P25& c, const P25& d) {
+  return pointInTriStrict(px, py, a, b, c) || pointInTriStrict(px, py, a, c, d);
+}
+
+inline bool pickCell(const Scene& s, const View25& v, float mx, float my, int& outC, int& outR) {
+  for (int sum = s.cols + s.rows - 2; sum >= 0; --sum)
+    for (int c = std::max(0, sum - (s.rows - 1)); c <= std::min(s.cols - 1, sum); ++c) {
+      int r = sum - c;
+      int h = s.heightAt(c, r);
+      P25 a = project(v, float(c), float(r), float(h));
+      P25 b = project(v, float(c + 1), float(r), float(h));
+      P25 cc = project(v, float(c + 1), float(r + 1), float(h));
+      P25 d = project(v, float(c), float(r + 1), float(h));
+      bool hit = pointInQuad(mx, my, a, b, cc, d);
+      if (!hit && h > 0) {
+        P25 b0 = project(v, float(c + 1), float(r), 0);
+        P25 c0 = project(v, float(c + 1), float(r + 1), 0);
+        P25 d0 = project(v, float(c), float(r + 1), 0);
+        if (pointInQuadStrict(mx, my, b, cc, c0, b0) || pointInQuadStrict(mx, my, d, cc, c0, d0)) hit = true;
+      }
+      if (hit) { outC = c; outR = r; return true; }
+    }
+  outC = outR = -1;
+  return false;
+}
+
+// ----------------------------------------------------------- rendu scenes
+inline void drawEditorScene(Pyxora& g, const Scene& s, const View25& v, float time,
+                            int hoverC = -1, int hoverR = -1) {
+  struct Item { float depth; int kind, idx; };
+  std::vector<Item> items;
+  items.reserve(size_t(s.cols) * s.rows + s.objs.size());
+  for (int r = 0; r < s.rows; ++r)
+    for (int c = 0; c < s.cols; ++c)
+      items.push_back({float(c + r) + 1.0f, 0, s.idx(c, r)});
+  for (size_t i = 0; i < s.objs.size(); ++i)
+    items.push_back({s.objs[i].x + s.objs[i].y + 0.01f, 1, int(i)});
+  std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+    if (a.depth != b.depth) return a.depth < b.depth;
+    return a.kind < b.kind;
+  });
+  for (const auto& it : items) {
+    if (it.kind == 0) {
+      int c = it.idx % s.cols, r = it.idx / s.cols;
+      drawTile(g, s, c, r, v);
+    } else {
+      const auto& o = s.objs[size_t(it.idx)];
+      float fh = s.floorAt(o.x, o.y);
+      switch (o.type) {
+        case Spawn: drawSpawnMarker(g, v, o.x, o.y, fh); break;
+        case Coin: drawCoin(g, v, o.x, o.y, fh, time, float(it.idx) * 0.9f); break;
+        case Slime: drawSlime(g, v, o.x, o.y, fh, time, float(it.idx) * 1.3f); break;
+        case Crate: drawCrate(g, v, o.x, o.y, fh); break;
+        case Goal: drawGoal(g, v, o.x, o.y, fh, time); break;
+        default: break;
+      }
+    }
+  }
+  if (s.inside(hoverC, hoverR)) {
+    int h = s.heightAt(hoverC, hoverR);
+    P25 a = project(v, float(hoverC), float(hoverR), float(h));
+    P25 b = project(v, float(hoverC + 1), float(hoverR), float(h));
+    P25 c = project(v, float(hoverC + 1), float(hoverR + 1), float(h));
+    P25 d = project(v, float(hoverC), float(hoverR + 1), float(h));
+    Color fill = rgb(96, 148, 255, 46), line = rgb(140, 184, 255, 230);
+    quad(g, a, b, c, d, fill);
+    g.line(a.x, a.y, b.x, b.y, line);
+    g.line(b.x, b.y, c.x, c.y, line);
+    g.line(c.x, c.y, d.x, d.y, line);
+    g.line(d.x, d.y, a.x, a.y, line);
+  }
+}
+
+inline void drawGame25(Pyxora& g, const Game25& gm, const View25& v) {
+  struct Item { float depth; int kind, idx; };
+  const Scene& s = gm.scene;
+  std::vector<Item> items;
+  items.reserve(size_t(s.cols) * s.rows + gm.rts.size() + 1);
+  for (int r = 0; r < s.rows; ++r)
+    for (int c = 0; c < s.cols; ++c)
+      items.push_back({float(c + r) + 1.0f, 0, s.idx(c, r)});
+  for (size_t i = 0; i < gm.rts.size(); ++i) {
+    const auto& rt = gm.rts[i];
+    if (!rt.active) continue;
+    if (rt.o.type == Spawn) continue;
+    items.push_back({rt.o.x + rt.o.y + 0.01f, 1, int(i)});
+  }
+  items.push_back({gm.px + gm.py + 0.05f, 2, 0});
+  std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+    if (a.depth != b.depth) return a.depth < b.depth;
+    return a.kind < b.kind;
+  });
+  for (const auto& it : items) {
+    if (it.kind == 0) {
+      int c = it.idx % s.cols, r = it.idx / s.cols;
+      drawTile(g, s, c, r, v);
+    } else if (it.kind == 1) {
+      const auto& rt = gm.rts[size_t(it.idx)];
+      float fh = s.floorAt(rt.o.x, rt.o.y);
+      switch (rt.o.type) {
+        case Coin: drawCoin(g, v, rt.o.x, rt.o.y, fh, gm.time, rt.phase); break;
+        case Slime: drawSlime(g, v, rt.o.x, rt.o.y, fh, gm.time, rt.phase); break;
+        case Crate: drawCrate(g, v, rt.o.x, rt.o.y, fh); break;
+        case Goal: drawGoal(g, v, rt.o.x, rt.o.y, fh, gm.time); break;
+        default: break;
+      }
+    } else {
+      drawPlayerShape(g, v, gm.px, gm.py, gm.floorZ, gm.jumpZ, gm.faceScreenX(), gm.faceScreenY(),
+                      gm.attackT, gm.dashT, gm.invuln);
+    }
+  }
+}
+
+}  // namespace g25
+}  // namespace pyx

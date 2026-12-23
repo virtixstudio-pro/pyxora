@@ -2,6 +2,7 @@
 package com.virtix.pyxora;
 import android.app.Activity;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.*;
@@ -20,6 +21,7 @@ public class PyxoraActivity extends Activity implements SurfaceHolder.Callback {
   static native void nativeTouchId(int id, int action, float x, float y);
   static native void nativeKey(int k, boolean down);
   static native void nativeQuit();
+  static native void nativeImportResult(int status, String text);
   SurfaceView sv; SurfaceHolder holder; Bitmap bmp; int[] buf; int cw, ch; boolean started;
   Rect dst = new Rect();
   SharedPreferences prefs;
@@ -132,6 +134,42 @@ public class PyxoraActivity extends Activity implements SurfaceHolder.Callback {
       return true;
     } catch (Exception ex) {
       return false;
+    }
+  }
+  void openImport() {
+    try {
+      Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+      i.addCategory(Intent.CATEGORY_OPENABLE);
+      i.setType("*/*");
+      startActivityForResult(i, 42);
+    } catch (Exception ex) {
+      nativeImportResult(-1, null);
+    }
+  }
+  @Override protected void onActivityResult(int req, int res, Intent data) {
+    super.onActivityResult(req, res, data);
+    if (req != 42) return;
+    if (res != RESULT_OK || data == null || data.getData() == null) {
+      nativeImportResult(-1, null);
+      return;
+    }
+    InputStream in = null;
+    try {
+      in = getContentResolver().openInputStream(data.getData());
+      if (in == null) { nativeImportResult(-1, null); return; }
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      byte[] tmp = new byte[8192];
+      int r, total = 0;
+      while ((r = in.read(tmp)) > 0) {
+        total += r;
+        if (total > 2 * 1024 * 1024) { nativeImportResult(-1, null); return; }
+        out.write(tmp, 0, r);
+      }
+      nativeImportResult(1, new String(out.toByteArray(), "UTF-8"));
+    } catch (Exception ex) {
+      nativeImportResult(-1, null);
+    } finally {
+      if (in != null) { try { in.close(); } catch (Exception ignored) {} }
     }
   }
   void playSound(final byte[] pcm, final int rate, final int channels, final float volume) {

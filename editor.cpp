@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "pyxora_editor25.hpp"
 #include "pyxora_export.hpp"
 #include "pyxora_ui.hpp"
 
@@ -230,6 +231,23 @@ int main() {
   int dragObj = -1;
   bool dragPushed = false, strokeDown = false;
 
+  // Mode 2.5D : editeur isometrique partage et partie en cours.
+  ed25::Editor25 ed;
+  {
+    std::string text = g.readText(g.dataPath("project25.gpx25"));
+    g25::Scene loaded;
+    if (!text.empty() && g25::parse(text, loaded)) ed.setScene(loaded);
+  }
+  g25::Game25 game25;
+  bool importPending = false;
+  Sound s25Jump = makeTone(520, 0.12f, 0.22f);
+  Sound s25Slash = makeTone(260, 0.09f, 0.24f);
+  Sound s25Dash = makeTone(180, 0.10f, 0.22f);
+  Sound s25Hit = makeTone(110, 0.16f, 0.26f);
+  Sound s25Enemy = makeTone(330, 0.12f, 0.24f);
+  Sound s25Crate = makeTone(150, 0.10f, 0.24f);
+  Sound s25Lose = makeTone(130, 0.35f, 0.30f);
+
   auto setStatus = [&](const std::string& s, float t = 2.2f) {
     status = s;
     statusT = t;
@@ -253,6 +271,19 @@ int main() {
     if (sel < 0 || sel >= int(assets.size())) sel = 0;
     if (objSel >= int(objs.size())) objSel = int(objs.size()) - 1;
     if (statusT > 0) statusT -= dt;
+    if (importPending) {
+      std::string text;
+      int r = g.pollImport(text);
+      if (r == 1) {
+        g25::Scene loaded;
+        if (g25::parse(text, loaded)) { ed.setScene(loaded); ed.setStatus("IMPORTE!", 3.f); }
+        else ed.setStatus("FICHIER INVALIDE", 3.f);
+        importPending = false;
+      } else if (r < 0) {
+        ed.setStatus("IMPORT ANNULE", 2.5f);
+        importPending = false;
+      }
+    }
     if (!g.mouseDown(0) && !g.mouseDown(2)) { dragObj = -1; dragPushed = false; strokeDown = false; }
 
     auto eraseAt = [&](int cx, int cy) {
@@ -280,85 +311,128 @@ int main() {
     g.rect(0, TOP - 1, W, 1, rgb(40, 44, 60));
     g.text(14, 12, "PYXORA STUDIO", theme().texte, 2);
 
-    if (mode < 2) {
-      if (button(g, "SCENE", 176, 4, 78, 30)) mode = 1;
-      if (button(g, "SPRITES", 260, 4, 88, 30)) mode = 0;
-      if (button(g, "JOUER", 354, 4, 78, 30)) {
-        int p = -1;
-        for (size_t i = 0; i < objs.size(); ++i)
-          if (objs[i].s == 0) { p = int(i); break; }
-        if (p < 0) {
-          setStatus("PLACEZ LE JOUEUR");
-        } else {
-          playerIdx = p;
-          px = float(cxOf(objs[size_t(p)]) * CELL);
-          py = float(cyOf(objs[size_t(p)]) * CELL);
-          picked.assign(objs.size(), 0);
-          score = 0;
-          totalCollect = 0;
+    if (mode != 2 && mode != 4) {
+      if (button(g, "SPRITES", 172, 4, 86, 30)) { mode = 0; ed.strokeLeft = ed.strokeRight = false; }
+      if (button(g, "SCENE", 260, 4, 70, 30)) mode = 1;
+      if (button(g, "2.5D", 332, 4, 62, 30)) mode = 3;
+      if (mode == 3) {
+        if (button(g, "JOUER", 400, 4, 64, 30)) {
+          game25.reset(ed.scene);
+          mode = 4;
+        }
+        if (button(g, "SAUVER", 470, 4, 74, 30)) {
+          if (g.writeText(g.dataPath("project25.gpx25"), g25::serialize(ed.scene))) ed.setStatus("SAUVE!");
+          else ed.setStatus("ERREUR SAUVE", 3.f);
+        }
+        if (button(g, "CHARGER", 550, 4, 90, 30)) {
+          std::string text = g.readText(g.dataPath("project25.gpx25"));
+          g25::Scene loaded;
+          if (!text.empty() && g25::parse(text, loaded)) { ed.setScene(loaded); ed.setStatus("CHARGE!"); }
+          else ed.setStatus("AUCUN PROJET 25", 3.f);
+        }
+        if (button(g, "EXPORT", 646, 4, 78, 30)) {
+          if (g.writeExportText("niveau.gpx25", g25::serialize(ed.scene))) ed.setStatus("GPX25 EXPORTE", 3.f);
+          else ed.setStatus("ERREUR EXPORT", 3.f);
+        }
+        if (button(g, "IMPORT", 730, 4, 78, 30)) {
+          if (g.requestImport()) {
+            importPending = true;
+            ed.setStatus("CHOISIR UN FICHIER", 5.f);
+          } else {
+            std::string text = g.readText("import.gpx25");
+            g25::Scene loaded;
+            if (!text.empty() && g25::parse(text, loaded)) { ed.setScene(loaded); ed.setStatus("IMPORTE!"); }
+            else ed.setStatus("IMPORT INDISPONIBLE", 3.f);
+          }
+        }
+      } else {
+        if (button(g, "JOUER", 400, 4, 64, 30)) {
+          int p = -1;
           for (size_t i = 0; i < objs.size(); ++i)
-            if (int(i) != p && !objs[i].solid) ++totalCollect;
-          won = false;
-          fx.clear();
-          mode = 2;
+            if (objs[i].s == 0) { p = int(i); break; }
+          if (p < 0) {
+            setStatus("PLACEZ LE JOUEUR");
+          } else {
+            playerIdx = p;
+            px = float(cxOf(objs[size_t(p)]) * CELL);
+            py = float(cyOf(objs[size_t(p)]) * CELL);
+            picked.assign(objs.size(), 0);
+            score = 0;
+            totalCollect = 0;
+            for (size_t i = 0; i < objs.size(); ++i)
+              if (int(i) != p && !objs[i].solid) ++totalCollect;
+            won = false;
+            fx.clear();
+            mode = 2;
+          }
         }
-      }
-      if (button(g, "SAUVER", 438, 4, 84, 30)) {
-        if (saveProject(g, assets, objs)) setStatus("SAUVE!");
-        else setStatus("ERREUR SAUVE");
-      }
-      if (button(g, "CHARGER", 528, 4, 92, 30)) {
-        std::vector<Asset> na;
-        std::vector<Obj> no;
-        if (loadProject(g, na, no)) {
-          assets = std::move(na);
-          objs = std::move(no);
-          sel = 0;
-          eraser = false;
-          assetScroll = objScroll = 0;
-          undo.clear();
-          dragObj = -1;
-          selectPlayer();
-          setStatus("CHARGE!");
-        } else {
-          setStatus("AUCUN PROJET");
+        if (button(g, "SAUVER", 470, 4, 74, 30)) {
+          if (saveProject(g, assets, objs)) setStatus("SAUVE!");
+          else setStatus("ERREUR SAUVE");
         }
-      }
-      if (button(g, "GPX", 632, 4, 56, 30)) {
-        std::vector<uint8_t> data = pyx::exp::exportGpx(serialize(assets, objs));
-        if (data.empty()) setStatus("PROJET SANS JOUEUR", 3);
-        else if (g.writeExport("export.gpxg", data)) setStatus("GPX EXPORTE");
-        else setStatus("ERREUR EXPORT", 3);
-      }
-      if (button(g, "PSP", 696, 4, 56, 30)) {
-        std::vector<uint8_t> data = pyx::exp::exportPbp(serialize(assets, objs));
-        if (data.empty()) setStatus("PROJET SANS JOUEUR", 3);
-        else if (g.writeExport("EBOOT.PBP", data)) setStatus("PSP EXPORTE");
-        else setStatus("ERREUR EXPORT", 3);
-      }
-      if (button(g, "APK", 760, 4, 56, 30)) {
-        std::string text = serialize(assets, objs);
-        pyx::exp::Project check;
-        if (!pyx::exp::parseProject(text, check)) {
-          setStatus("PROJET SANS JOUEUR", 3);
-        } else {
-          bool ok1 = g.writeExportText("game.pyx", text);
-          bool ok2 = g.writeExportText("export_apk.sh", pyx::exp::exportApkScript());
-          bool ok3 = g.writeExportText("LISEZMOI_APK.txt", pyx::exp::exportApkReadme());
-          if (ok1 && ok2 && ok3) setStatus("KIT APK EXPORTE", 3);
+        if (button(g, "CHARGER", 550, 4, 90, 30)) {
+          std::vector<Asset> na;
+          std::vector<Obj> no;
+          if (loadProject(g, na, no)) {
+            assets = std::move(na);
+            objs = std::move(no);
+            sel = 0;
+            eraser = false;
+            assetScroll = objScroll = 0;
+            undo.clear();
+            dragObj = -1;
+            selectPlayer();
+            setStatus("CHARGE!");
+          } else {
+            setStatus("AUCUN PROJET");
+          }
+        }
+        if (button(g, "GPX", 646, 4, 50, 30)) {
+          std::vector<uint8_t> data = pyx::exp::exportGpx(serialize(assets, objs));
+          if (data.empty()) setStatus("PROJET SANS JOUEUR", 3);
+          else if (g.writeExport("export.gpxg", data)) setStatus("GPX EXPORTE");
           else setStatus("ERREUR EXPORT", 3);
         }
+        if (button(g, "PSP", 702, 4, 50, 30)) {
+          std::vector<uint8_t> data = pyx::exp::exportPbp(serialize(assets, objs));
+          if (data.empty()) setStatus("PROJET SANS JOUEUR", 3);
+          else if (g.writeExport("EBOOT.PBP", data)) setStatus("PSP EXPORTE");
+          else setStatus("ERREUR EXPORT", 3);
+        }
+        if (button(g, "APK", 758, 4, 50, 30)) {
+          std::string text = serialize(assets, objs);
+          pyx::exp::Project check;
+          if (!pyx::exp::parseProject(text, check)) {
+            setStatus("PROJET SANS JOUEUR", 3);
+          } else {
+            bool ok1 = g.writeExportText("game.pyx", text);
+            bool ok2 = g.writeExportText("export_apk.sh", pyx::exp::exportApkScript());
+            bool ok3 = g.writeExportText("LISEZMOI_APK.txt", pyx::exp::exportApkReadme());
+            if (ok1 && ok2 && ok3) setStatus("KIT APK EXPORTE", 3);
+            else setStatus("ERREUR EXPORT", 3);
+          }
+        }
+        if (statusT > 0) g.text(814, 13, status, colors::yellow, 1);
       }
-      if (statusT > 0) g.text(824, 13, status, colors::yellow, 1);
-    } else {
-      if (button(g, "STOP", 176, 4, 78, 30)) {
+    } else if (mode == 2) {
+      if (button(g, "STOP", 400, 4, 64, 30)) {
         mode = 1;
         g.touchControls(false);
       }
-      g.text(270, 14, "FLECHES / CROIX", theme().discret, 1);
+      g.text(474, 14, "FLECHES / CROIX", theme().discret, 1);
       if (totalCollect > 0)
         g.text(744, 12, "OBJETS " + std::to_string(score) + "/" + std::to_string(totalCollect),
                theme().texte, 2);
+    } else if (mode == 4) {
+      if (button(g, "STOP", 400, 4, 64, 30)) {
+        mode = 3;
+        g.touchPad(false);
+      }
+      g.text(474, 14, "A/B/Z + JOYSTICK", theme().discret, 1);
+      g.text(580, 12, "PIECES " + std::to_string(game25.coinsGot) + "/" + std::to_string(game25.coinsTotal),
+             colors::yellow, 2);
+      g.text(724, 12, "VIES " + std::to_string(game25.hearts), rgb(244, 108, 98), 2);
+      g.text(808, 12, "SCORE " + std::to_string(game25.score), theme().texte, 2);
     }
 
     // ------------------------------------------------------ navigateur contenu
@@ -394,6 +468,8 @@ int main() {
         toggle(g, "GOMME", eraser, 16, 476, 148);
       }
     }
+
+    if (mode == 3) ed.update(g);
 
     // ---------------------------------------------------- éditeur de sprites
     if (mode == 0) {
@@ -639,6 +715,49 @@ int main() {
       }
     }
 
-    g.touchControls(mode == 2);
+    // -------------------------------------------------------- jeu 2.5D
+    if (mode == 4) {
+      for (int i = 0; i < 18; ++i) {
+        float t = float(i) / 17.f;
+        Color c{uint8_t(34 - 20 * t), uint8_t(46 - 28 * t), uint8_t(74 - 44 * t), 255};
+        g.rect(0, 38 + i * 28, W, 29, c);
+      }
+      if (!game25.won && !game25.lost) {
+        game25.update(dt, g.axisX(), g.axisY(), g.actionPressed(0), g.actionPressed(1), g.actionPressed(2));
+      }
+      uint32_t ev = game25.takeEvents();
+      if (ev & g25::EvJump) g.play(s25Jump, 0.5f);
+      if (ev & g25::EvAttack) g.play(s25Slash, 0.55f);
+      if (ev & g25::EvDash) g.play(s25Dash, 0.5f);
+      if (ev & g25::EvCoin) g.play(sPick, 0.55f);
+      if (ev & g25::EvHit) g.play(s25Hit, 0.6f);
+      if (ev & g25::EvEnemy) g.play(s25Enemy, 0.55f);
+      if (ev & g25::EvCrate) g.play(s25Crate, 0.55f);
+      if (ev & g25::EvWin) g.play(sWin, 0.65f);
+      if (ev & g25::EvLose) g.play(s25Lose, 0.65f);
+      g25::View25 view = g25::viewInRect(game25.scene, 0, 38, W, H - 38, 14.f);
+      g25::drawGame25(g, game25, view);
+      g.text(12, 46, game25.objective(), rgb(190, 206, 234), 2);
+      if (game25.won || game25.lost) {
+        g.rect(0, 0, W, H, rgb(6, 8, 14, 150));
+        roundRect(g, 302, 152, 356, 228, 18, rgb(5, 6, 9, 220));
+        roundRect(g, 300, 148, 356, 228, 18, rgb(24, 28, 44, 250));
+        g.textCentered(478, 174, game25.won ? "NIVEAU TERMINE" : "PERDU",
+                       game25.won ? colors::yellow : colors::red, 3);
+        g.textCentered(478, 218, "SCORE " + std::to_string(game25.score), theme().texte, 2);
+        g.textCentered(478, 244, "PIECES " + std::to_string(game25.coinsGot) + "/" + std::to_string(game25.coinsTotal),
+                       theme().discret, 2);
+        if (button(g, "REJOUER", 326, 292, 144, 44)) game25.reset(ed.scene);
+        if (button(g, "EDITER", 486, 292, 144, 44)) { mode = 3; g.touchPad(false); }
+      }
+    }
+
+    if (mode == 4) {
+      g.touchPad(true);
+      g.touchControls(false);
+    } else {
+      g.touchPad(false);
+      g.touchControls(mode == 2);
+    }
   });
 }

@@ -3,3 +3,4 @@ editor
 build/
 *.apk
 *.so
+android/out_gpxgame/
