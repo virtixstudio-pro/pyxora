@@ -3,7 +3,7 @@
 Moteur de jeu 2D en C++17, conçu pour être simple à utiliser et portable.
 Un seul en-tête (`pyxora.hpp`), une couche plateforme par système.
 
-Statut : v0.3. Rendu logiciel 2D, images PNG, animations, tilemap, caméra, scènes, tactile, sons et sauvegarde. Plateformes X11 et Android.
+Statut : v0.3. Rendu logiciel 2D, images PNG, animations, tilemap, caméra, scènes, tactile, sons, sauvegarde et éditeur visuel. Plateformes X11 et Android.
 
 ## Fonctionnalités
 - Rendu logiciel dans un framebuffer ARGB : rectangles, lignes, disques, sprites avec transparence, texte bitmap 5x7
@@ -42,9 +42,18 @@ Compilation directe d'un exemple :
 Le script `android/build.sh` compile la bibliothèque native, l'activité Java, les assets et signe l'APK. Il faut `ANDROID_JAR` et `PREFIX` (Termux) :
 
     cd android
+    bash build.sh
     GAME=../examples/platformer.cpp bash build.sh
 
-Sortie : `android/out/pyxora.apk`. Sans `GAME`, la démo `demo.cpp` est utilisée.
+Sortie : `android/out/pyxora.apk`. Sans `GAME`, l'APK contient l'éditeur `editor.cpp`.
+
+### Éditeur visuel
+`editor.cpp` s'ouvre sur l'éditeur de sprites (grille 16x16, palette, contenu, aperçu).
+Le bouton `SCENE` affiche la scène avec la hiérarchie, les détails (curseurs de position,
+vitesse, option solide, suppression) et le placement au doigt. `JOUER` lance le jeu dans
+la scène (croix tactile ou flèches), `SAUVER` et `CHARGER` utilisent `project.pyx` dans
+le dossier de données de l'application. Tout se pilote au doigt ou avec le curseur volume
+(Vol+/Vol- pour parcourir, appui long sur Vol+ pour valider).
 
 ## Exemple minimal
 ```cpp
@@ -74,12 +83,12 @@ Exemples complets :
 |---|---|
 | Entrées | `key(Key)`, `pressed(Key)`, `axisX()`, `axisY()`, `action(i)`, `actionPressed(i)`, `mouseX()`, `mouseY()`, `click()` |
 | Contrôles tactiles | `touchControls(bool on = true)` |
-| Images et animation | `loadImage(path)`, `sheet(path, fw, fh)`, `entity(path, x, y)`, `entity.animate(...)`, `Entity::play(...)` |
+| Images et animation | `loadImage(path)`, `sheet(path, fw, fh)`, `entity(path, x, y)`, `entity.animate(...)`, `Entity::play(...)`, `entity.prop(nom, valeur, min, max)` |
 | Monde | `tilemap(path, tileSize, rows, legend, srcSize)`, `Tilemap::move(entity, dt)`, `g.cam.follow(...)`, `g.cam.clamp(...)` |
 | Scènes | `scene(nom, fonction)`, `go(nom)`, `sceneName()`, `run()` |
 | Dessin | `clear`, `rect`, `circle`, `line`, `text`, `image`, `draw(Entity&)`, `draw(Tilemap&)`, `draw(SpriteSheet, frame, x, y, scale)`, `draw(Particles&)` |
 | Audio | `loadSound(path)`, `makeTone(hz, duree, volume)`, `play(sound, volume)` |
-| Sauvegarde | `saveInt(cle, valeur)`, `loadInt(cle, defaut)` |
+| Sauvegarde | `saveInt(cle, valeur)`, `loadInt(cle, defaut)`, `dataPath(nom)`, `readText/writeText`, `readFile/writeFile` |
 | Divers | `dt()`, `time()`, `random(a, b)`, `quit()` (Échap quitte) |
 
 ## Architecture
@@ -97,7 +106,7 @@ Exemples complets :
 - Chargement audio limité au WAV PCM 8 ou 16 bits, mono ou stéréo
 - Tilemap à un seul calque, sans parallaxe ni tuiles animées
 - La caméra s'applique aux entités, tilemaps, feuilles de sprites et particules, pas aux primitives de dessin directes
-- Une seule sauvegarde `save.pyx` par application, contenant des entiers
+- Une sauvegarde `save.pyx` par application pour les entiers, et `project.pyx` pour l'éditeur
 - L'APK Android n'a pas encore été validé sur un téléphone physique
 
 ## Licence

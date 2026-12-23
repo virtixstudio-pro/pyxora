@@ -1,15 +1,57 @@
-set -e
-cd "$(dirname "$0")"; OUT=out; rm -rf $OUT; mkdir -p $OUT/lib/arm64-v8a $OUT/cls
-AJ=${ANDROID_JAR:-$(find ~ -name android.jar 2>/dev/null | head -1)}
-[ -f "$AJ" ] || { echo "android.jar introuvable (export ANDROID_JAR=...)"; exit 1; }
+#!/usr/bin/env bash
+# Copyright (c) 2026 VIRTIX STUDIO. Tous droits réservés.
+# Compilation locale de l'APK Pyxora (clang++, aapt2, javac, d8, apksigner).
+set -eu
+cd "$(dirname "$0")"
+
+OUT=out
+rm -rf "$OUT"
+mkdir -p "$OUT/lib/arm64-v8a" "$OUT/cls"
+
+if [ -z "${PREFIX:-}" ]; then
+  CLANG_BIN=$(command -v clang++ || true)
+  if [ -n "$CLANG_BIN" ]; then
+    PREFIX=$(cd "$(dirname "$CLANG_BIN")/.." && pwd)
+  fi
+fi
+[ -n "${PREFIX:-}" ] && [ -d "$PREFIX/include" ] || {
+  echo "PREFIX introuvable (export PREFIX=/data/data/com.termux/files/usr)"; exit 1;
+}
+
+if [ -z "${ANDROID_JAR:-}" ]; then
+  for c in \
+    "${HOME:-/root}"/Android/Sdk/platforms/android-*/android.jar \
+    /data/data/com.termux/files/home/Android/Sdk/platforms/android-*/android.jar \
+    /opt/android-sdk/platforms/android-*/android.jar \
+    "$PREFIX/share/java/android.jar" \
+    "$PREFIX/share/aapt/android.jar"; do
+    if [ -f "$c" ]; then ANDROID_JAR="$c"; break; fi
+  done
+fi
+[ -n "${ANDROID_JAR:-}" ] && [ -f "$ANDROID_JAR" ] || {
+  echo "android.jar introuvable (export ANDROID_JAR=...)"; exit 1;
+}
+
 JH=$PREFIX/include
-clang++ -std=c++17 -O2 -fPIC -shared -I.. -idirafter $JH -idirafter $JH/linux -Dmain=pyxora_main platform_android.cpp ${GAME:-../demo.cpp} -o $OUT/lib/arm64-v8a/libpyxora.so
-cp $PREFIX/lib/libc++_shared.so $OUT/lib/arm64-v8a/
-AA=""; [ -d ../assets ] && AA="-A ../assets"
-aapt2 link -o $OUT/base.apk -I "$AJ" --manifest AndroidManifest.xml --min-sdk-version 24 --target-sdk-version 33 $AA
-javac --release 8 -cp "$AJ" -d $OUT/cls PyxoraActivity.java
-d8 --lib "$AJ" --output $OUT $OUT/cls/com/virtix/pyxora/*.class
-(cd $OUT && zip -q -r base.apk classes.dex lib)
-[ -f ~/pyxora.jks ] || keytool -genkeypair -keystore ~/pyxora.jks -alias pyx -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=Pyxora"
-apksigner sign --ks ~/pyxora.jks --ks-pass pass:android --key-pass pass:android --out $OUT/pyxora.apk $OUT/base.apk
-ls -lh $OUT/pyxora.apk
+clang++ -std=c++17 -O2 -fPIC -shared -I.. \
+  -idirafter "$JH" -idirafter "$JH/linux" \
+  -Dmain=pyxora_main platform_android.cpp "${GAME:-../editor.cpp}" \
+  -o "$OUT/lib/arm64-v8a/libpyxora.so"
+cp "$PREFIX/lib/libc++_shared.so" "$OUT/lib/arm64-v8a/"
+
+AA=""
+[ -d ../assets ] && AA="-A ../assets"
+aapt2 link -o "$OUT/base.apk" -I "$ANDROID_JAR" \
+  --manifest AndroidManifest.xml --min-sdk-version 24 --target-sdk-version 33 $AA
+javac --release 8 -cp "$ANDROID_JAR" -d "$OUT/cls" PyxoraActivity.java
+d8 --lib "$ANDROID_JAR" --output "$OUT" "$OUT/cls/com/virtix/pyxora/"*.class
+(cd "$OUT" && zip -q -r base.apk classes.dex lib)
+
+KS="$HOME/pyxora.jks"
+if [ ! -f "$KS" ]; then
+  keytool -genkeypair -keystore "$KS" -alias pyx -keyalg RSA -keysize 2048 \
+    -validity 10000 -storepass android -keypass android -dname "CN=Pyxora"
+fi
+apksigner sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
+  --out "$OUT/pyxora.apk" "$OUT/base.apk"
+ls -lh "$OUT/pyxora.apk"

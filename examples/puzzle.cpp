@@ -39,8 +39,9 @@ int main() {
     int nc = n % 3, nr = n / 3;
     if (std::abs(nc - bc) + std::abs(nr - br) != 1) return;
     int tile = board[size_t(n)];
+    int oldBlank = blank;
     std::swap(board[size_t(blank)], board[size_t(n)]);
-    animTile = tile; animFrom = n; animTo = blank; blank = n;
+    animTile = tile; animFrom = n; animTo = oldBlank; blank = n;
     slide = 0;
     slideTween.start(slide, 1, 0.10f, Ease::QuadOut);
     ++moves;
@@ -91,7 +92,8 @@ int main() {
     g.text(20, 324, "FLECHES OU TOUCHER", colors::gray);
     if (won) {
       g.text(186, 300, "GAGNE", colors::yellow);
-      if (g.actionPressed(0) || g.click()) reset();
+      // Attendre la fin du glissement pour eviter de reinitialiser sur le clic gagnant.
+      if (animTile < 0 && (g.actionPressed(0) || g.click())) reset();
     }
   });
 

@@ -114,6 +114,21 @@ void testAnimation() {
   CHECK(missing.w == 16 && missing.h == 16);
 }
 
+void testEntityProps() {
+  Entity e;
+  e.prop("vie", 100, 0, 100);
+  e.prop("vitesse", 150, 60, 320);
+  CHECK(e.props.size() == 2);
+  Prop* p = e.findProp("vie");
+  CHECK(p != nullptr);
+  CHECK(p->value == 100 && p->lo == 0 && p->hi == 100);
+  e.prop("vie", 42, 0, 100);
+  CHECK(e.props.size() == 2);
+  CHECK(e.findProp("vie")->value == 42);
+  CHECK(e.findProp("absent") == nullptr);
+  CHECK(std::fabs(e.findProp("vitesse")->value - 150) < 0.001f);
+}
+
 void testEntityCollisions() {
   Entity a; a.x = 0; a.y = 0; a.w = 10; a.h = 10;
   Entity b; b.x = 5; b.y = 5; b.w = 10; b.h = 10;
@@ -303,6 +318,10 @@ void testSave() {
   CHECK(g.loadInt("best", -1) == 99);
   CHECK(g.loadInt("level", -1) == 3);
   CHECK(g.loadInt("absent", 7) == 7);
+  std::string project = g.dataPath("project.pyx");
+  CHECK(g.writeText(project, "S 1\nO 0\n"));
+  CHECK(g.readText(project) == "S 1\nO 0\n");
+  std::remove(project.c_str());
   std::remove(file.c_str());
   ::rmdir(dir);
   g_dataDir = "/tmp/opencode";
@@ -319,6 +338,7 @@ std::unique_ptr<Platform> Platform::create(const char*, int, int) {
 int main() {
   testPngAndSheets();
   testAnimation();
+  testEntityProps();
   testEntityCollisions();
   testTilemap();
   testCamera();

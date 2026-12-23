@@ -73,6 +73,19 @@ public class PyxoraActivity extends Activity implements SurfaceHolder.Callback {
       if (in != null) { try { in.close(); } catch (Exception ignored) {} }
     }
   }
+  boolean writeFile(String name, byte[] data) {
+    try {
+      File f = new File(name);
+      if (!f.isAbsolute()) f = new File(getFilesDir(), name);
+      File parent = f.getParentFile();
+      if (parent != null) parent.mkdirs();
+      FileOutputStream out = new FileOutputStream(f);
+      try { out.write(data); } finally { out.close(); }
+      return true;
+    } catch (Exception ex) {
+      return false;
+    }
+  }
   void playSound(final byte[] pcm, final int rate, final int channels, final float volume) {
     if (pcm == null || pcm.length == 0) return;
     new Thread(() -> {

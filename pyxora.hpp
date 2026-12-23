@@ -321,6 +321,11 @@ inline Sound makeTone(float hz, float seconds, float volume = 0.4f, int rate = 2
 }
 
 // --------------------------------------------------------- entites, tuiles
+struct Prop {
+  std::string name;
+  float value = 0, lo = 0, hi = 100;
+};
+
 struct Entity {
   float x = 0, y = 0, w = 0, h = 0;
   float vx = 0, vy = 0;
@@ -332,6 +337,22 @@ struct Entity {
   float fps = 0, animTime = 0;
   int frame = 0;
   bool loopAnim = true;
+  std::vector<Prop> props;
+
+  Entity& prop(const std::string& name, float value, float lo, float hi) {
+    for (auto& p : props)
+      if (p.name == name) { p.value = value; p.lo = lo; p.hi = hi; return *this; }
+    props.push_back({name, value, lo, hi});
+    return *this;
+  }
+  Prop* findProp(const std::string& name) {
+    for (auto& p : props) if (p.name == name) return &p;
+    return nullptr;
+  }
+  const Prop* findProp(const std::string& name) const {
+    for (const auto& p : props) if (p.name == name) return &p;
+    return nullptr;
+  }
 
   Rect rect() const { return {x, y, w, h}; }
   bool hits(const Entity& o) const { return active && o.active && rect().hits(o.rect()); }
@@ -571,6 +592,13 @@ class Platform {  // à implémenter par OS (voir platform_x11.cpp)
     if (out.empty()) out = readBytes("assets/" + path);
     return out;
   }
+  virtual bool writeFile(const std::string& path, const std::vector<uint8_t>& data) {
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    bool ok = data.empty() || std::fwrite(data.data(), 1, data.size(), f) == data.size();
+    std::fclose(f);
+    return ok;
+  }
   virtual std::string dataDir() const { return "."; }
   virtual void playAudio(const Sound&, float) {}
   static std::unique_ptr<Platform> create(const char* title, int w, int h);
@@ -755,9 +783,26 @@ class Pyxora : public Game {
     if (d.empty()) d = ".";
     return d + "/" + name;
   }
+  std::vector<uint8_t> readFile(const std::string& path) const {
+    return platform_ ? platform_->readFile(path) : readBytes(path);
+  }
+  bool writeFile(const std::string& path, const std::vector<uint8_t>& data) {
+    if (platform_) return platform_->writeFile(path, data);
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    bool ok = data.empty() || std::fwrite(data.data(), 1, data.size(), f) == data.size();
+    std::fclose(f);
+    return ok;
+  }
+  std::string readText(const std::string& path) const {
+    std::vector<uint8_t> b = readFile(path);
+    return std::string(b.begin(), b.end());
+  }
+  bool writeText(const std::string& path, const std::string& text) {
+    return writeFile(path, std::vector<uint8_t>(text.begin(), text.end()));
+  }
   int loadInt(const std::string& key, int def = 0) const {
-    auto b = readBytes(dataPath("save.pyx"));
-    std::string text(b.begin(), b.end());
+    std::string text = readText(dataPath("save.pyx"));
     size_t pos = 0;
     while (pos < text.size()) {
       size_t end = text.find('\n', pos);
@@ -771,8 +816,7 @@ class Pyxora : public Game {
   }
   void saveInt(const std::string& key, int value) {
     std::vector<std::pair<std::string, int>> entries;
-    auto b = readBytes(dataPath("save.pyx"));
-    std::string text(b.begin(), b.end());
+    std::string text = readText(dataPath("save.pyx"));
     size_t pos = 0;
     while (pos < text.size()) {
       size_t end = text.find('\n', pos);
@@ -786,10 +830,9 @@ class Pyxora : public Game {
     for (auto& e : entries)
       if (e.first == key) { e.second = value; found = true; }
     if (!found) entries.push_back({key, value});
-    FILE* f = std::fopen(dataPath("save.pyx").c_str(), "wb");
-    if (!f) return;
-    for (const auto& e : entries) std::fprintf(f, "%s=%d\n", e.first.c_str(), e.second);
-    std::fclose(f);
+    std::string out;
+    for (const auto& e : entries) out += e.first + "=" + std::to_string(e.second) + "\n";
+    writeText(dataPath("save.pyx"), out);
   }
 
   // dessin
