@@ -51,6 +51,9 @@ clang++ -std=c++17 -O2 -fPIC -shared -I.. \
   -idirafter "$JH" -idirafter "$JH/linux" \
   -DGPX_JNI_CLASS="$JNI_CLASS" \
   -Dmain=pyxora_main platform_android.cpp "${GAME:-../editor.cpp}" \
+  ../pyxora_imgui.cpp \
+  ../third_party/imgui/imgui.cpp ../third_party/imgui/imgui_draw.cpp \
+  ../third_party/imgui/imgui_tables.cpp ../third_party/imgui/imgui_widgets.cpp \
   -o "$OUT/lib/arm64-v8a/libpyxora.so"
 cp "$PREFIX/lib/libc++_shared.so" "$OUT/lib/arm64-v8a/"
 

@@ -217,6 +217,18 @@ JNIEXPORT void JNICALL GPX_JNI_FN(nativeKey)(JNIEnv*, jclass, jint k, jboolean d
   g_keyQ.push_back({(int)k, down != 0});
 }
 JNIEXPORT void JNICALL GPX_JNI_FN(nativeQuit)(JNIEnv*, jclass) { g_quit = 1; }
+JNIEXPORT void JNICALL GPX_JNI_FN(nativeImportData)(JNIEnv* e, jclass, jint status, jbyteArray data) {
+  std::lock_guard<std::mutex> lk(g_importMu);
+  g_importText.clear();
+  if (status == 1 && data) {
+    jsize n = e->GetArrayLength(data);
+    if (n > 0) {
+      g_importText.resize(size_t(n));
+      e->GetByteArrayRegion(data, 0, n, reinterpret_cast<jbyte*>(&g_importText[0]));
+    }
+  }
+  g_importState = status == 1 ? 1 : -1;
+}
 JNIEXPORT void JNICALL GPX_JNI_FN(nativeImportResult)(JNIEnv* e, jclass, jint status, jstring text) {
   std::lock_guard<std::mutex> lk(g_importMu);
   g_importText.clear();

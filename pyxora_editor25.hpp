@@ -90,6 +90,14 @@ struct Editor25 {
     setStatus("NOUVEAU NIVEAU VIDE");
   }
 
+  // Cree un niveau de depart selon le type de jeu (aventure, course, arene, casse).
+  void resetTemplate(int mode, int size) {
+    setScene(g25::makeModeScene(mode, size));
+    tool = 6;
+    brushH = 0;
+    setStatus(std::string("MODELE ") + g25::modeName(mode));
+  }
+
   void pushUndo() {
     undo.push_back(scene);
     if (undo.size() > 24) undo.erase(undo.begin());

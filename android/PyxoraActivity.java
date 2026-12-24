@@ -22,6 +22,7 @@ public class PyxoraActivity extends Activity implements SurfaceHolder.Callback {
   static native void nativeKey(int k, boolean down);
   static native void nativeQuit();
   static native void nativeImportResult(int status, String text);
+  static native void nativeImportData(int status, byte[] data);
   SurfaceView sv; SurfaceHolder holder; Bitmap bmp; int[] buf; int cw, ch; boolean started;
   Rect dst = new Rect();
   SharedPreferences prefs;
@@ -165,7 +166,7 @@ public class PyxoraActivity extends Activity implements SurfaceHolder.Callback {
         if (total > 2 * 1024 * 1024) { nativeImportResult(-1, null); return; }
         out.write(tmp, 0, r);
       }
-      nativeImportResult(1, new String(out.toByteArray(), "UTF-8"));
+      nativeImportData(1, out.toByteArray());
     } catch (Exception ex) {
       nativeImportResult(-1, null);
     } finally {

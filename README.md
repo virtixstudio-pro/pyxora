@@ -3,10 +3,12 @@
 Moteur de jeu 2D en C++17, conçu pour être simple à utiliser et portable.
 Un seul en-tête (`pyxora.hpp`), une couche plateforme par système.
 
-Statut : v0.5. Rendu logiciel 2D et 2.5D isométrique, images PNG, animations, tilemap,
-caméra, scènes, tactile, sons, sauvegarde, éditeur visuel et application Android
-`GPX Game` (créer, éditer, importer, exporter et jouer des niveaux `.gpx25` avec
-joystick virtuel et boutons `A`, `B`, `Z`). Plateformes X11 et Android.
+Statut : v0.7. Pyxora est le moteur 2D / 2.5D (rendu logiciel, PNG, animations, tilemap,
+caméra, scènes, tactile, sons, sauvegarde, éditeur visuel et onglet 2.5D). Deux
+applications Android distinctes l'utilisent : `Pyxora` (éditeur, `editor.cpp`) et
+`GPX Game` (`com.virtix.gpxgame`, `gpxgame.cpp`), l'émulateur de jeux GPX qui charge
+les fichiers `.xv`, `.zip`, `.pgx`, `.gpxg` ou bruts `GPXG` et les exécute en 320x180
+avec pad virtuel `A`/`B`/`Z` + joystick et réglages ImGui. Plateformes X11 et Android.
 
 ## Fonctionnalités
 - Rendu logiciel dans un framebuffer ARGB : rectangles, lignes, disques, sprites avec transparence, texte bitmap 5x7
@@ -19,7 +21,10 @@ joystick virtuel et boutons `A`, `B`, `Z`). Plateformes X11 et Android.
 - Entrées unifiées clavier et tactile : `axisX()`, `axisY()`, `action()`, `actionPressed()`, touches `E`, `P`, `R`
 - Croix directionnelle et deux boutons virtuels dessinés à l'écran (`touchControls()`)
 - Pad virtuel analogique façon PPSSPP (`touchPad()` / `g.touchPad(true)`) : joystick à gauche, trois boutons `A`, `B`, `Z` à droite, multi-touch par identifiant, repli souris sur bureau
-- Rendu 2.5D isométrique (`pyxora25.hpp`) : scène texte `.gpx25` autonome (grille jusqu'à 32x32, hauteurs 0 à 6, 6 tuiles dont `MUR` infranchissable, 7 objets dont `COEUR` et `PIC`), projection, picking, tri de profondeur, ombres, éditeur et gameplay (saut, attaque, dash, vies, pièces, slimes, caisses, eau/lave, validation de niveau)
+- Rendu 2.5D isométrique (`pyxora25.hpp`) : scène texte `.gpx25` autonome (grille jusqu'à 32x32, hauteurs 0 à 6, 6 tuiles dont `MUR` infranchissable, 7 objets dont `COEUR` et `PIC`), projection, picking, tri de profondeur, ombres, éditeur et gameplay (saut, attaque, dash, vies, pièces, slimes, caisses, eau/lave, validation de niveau), 4 modes `Adventure`, `Race`, `Arena`, `Smash` avec chrono
+- Émulateur GPX (`pyxora_gpx.hpp`) : VM 32 bits type MIPS sans delay slot, 1 Mio de mémoire, écran 320x180, chargeur GPXG brut, conteneur `XVG1` (`.xv`) et ZIP stocké ou deflate (`.zip`)
+- Reglages persistants (`pyxora_settings.hpp`) : volumes général/effets, mute, FPS, taille et sens du pad (gaucher), vitesse 1x à 3x, lissage, scanlines, affichage du pad, sauvegarde `settings.cfg`
+- Interface ImGui locale (`third_party/imgui/` + backend logiciel `pyxora_imgui.hpp`) pour les fenêtres de paramètres et de création
 - Import de fichiers sur Android via `requestImport()` / `pollImport()` (sélecteur système)
 - Particules (explosion ou cône directionnel), tweens, minuteurs (`Timer`)
 - Sons WAV ou tonalités générées, sauvegarde d'entiers, de flottants et de chaînes
@@ -78,7 +83,7 @@ et `CHARGER` utilisent `project.pyx` dans le dossier de données de l'applicatio
 pilote au doigt ou avec le curseur volume (Vol+/Vol- pour parcourir, appui long sur Vol+
 pour valider).
 
-### Mode 2.5D et GPX Game
+### Mode 2.5D (application Pyxora)
 Dans `editor.cpp`, l'onglet `2.5D` ouvre un éditeur isométrique : palette de 6 tuiles
 (`HERBE`, `PIERRE`, `BOIS`, `EAU`, `LAVE`, `MUR`), hauteur de 0 à 6, 7 objets (`DEPART`,
 `PIECE`, `SLIME`, `CAISSE`, `SORTIE`, `COEUR`, `PIC`), gomme, clic droit pour effacer,
@@ -90,26 +95,72 @@ panneau affiche en permanence la validation (`NIVEAU JOUABLE`, `MANQUE DEPART`,
 `IMPORT` relit un `.gpx25` via le sélecteur de fichiers Android (ou `import.gpx25` sur
 bureau). `JOUER` lance le niveau avec joystick et `A` saut, `B` attaque, `Z` dash.
 
-L'application autonome `gpxgame.cpp` propose un accueil (`CREER UN JEU` pour un niveau
-vide jouable, `MODELE`, `CONTINUER`, `JOUER`, `IMPORTER`), le même éditeur 2.5D avec
-sauvegarde automatique et export, puis la partie avec HUD (pièces, vies, score),
-objectif, écran de victoire/défaite et pad virtuel `A/B/Z` + joystick.
+Format `.gpx25` (texte, une instruction par ligne, version 3 ; les versions 1 et 2 restent lues) :
 
-Format `.gpx25` (texte, une instruction par ligne, version 2 ; la version 1 reste lue) :
-
-    GPX25 2
+    GPX25 3
     NAME Mon niveau
+    MODE 0
+    TIME 120
     SIZE 12 12
     T col row kind height
     OBJ type x y
     END
 
+`MODE` : 0 aventure, 1 course, 2 arène, 3 smash. `TIME` : chrono en secondes (10 à 600).
 `kind` : 0 herbe, 1 pierre, 2 bois, 3 eau, 4 lave, 5 mur. `type` : 0 départ, 1 pièce,
 2 slime, 3 caisse, 4 sortie, 5 coeur, 6 pic. Les coordonnées `OBJ` sont flottantes dans
 la grille. L'eau, la lave et les murs sont bloquants à pied ; l'eau et la lave peuvent
 être franchies en sautant, mais y atterrir coûte une vie et renvoie au dernier point sûr.
 Un mur n'est jamais franchissable. Un coeur rend une vie (maximum 3), un pic blesse au
 contact. La sortie ne s'ouvre qu'après toutes les pièces.
+
+## GPX Game : émulateur GPX
+`gpxgame.cpp` est l'émulateur (comme PPSSPP pour la PSP). Son accueil propose
+`CHARGER UN JEU`, `CONTINUER`, `JEU DEMO`, `PARAMETRES` et `AIDE FORMAT`. Le bouton
+`CHARGER UN JEU` ouvre le sélecteur de fichiers Android et accepte :
+
+- un jeu GPXG brut (`.gpxg`, `.pgx`, `.xv` ou toute extension, seuls les 4 premiers
+  octets comptent) ;
+- un conteneur `.xv` : signature `XVG1` (`58 56 47 31`), un `u32` little-endian
+  donnant la taille du jeu GPXG, puis le jeu GPXG complet ;
+- un `.zip` (méthode stockée 0 ou deflate 8) contenant un `.xv`, un `.pgx`/`.gpxg`
+  ou un GPXG brut ; le premier jeu exploitable est lance.
+
+### Signature d'un jeu GPXG (petit-boutiste)
+
+| Offset | Taille | Contenu |
+|---|---|---|
+| `0x00` | 4 | `GPXG` = `47 50 58 47` |
+| `0x04` | 2 | version `1` = `01 00` |
+| `0x06` | 4 | adresse d'entrée `u32` (base `0x1000`) |
+| `0x0A` | 4 | taille du code en octets `u32`, multiple de 4 |
+| `0x0E` | N | code : instructions `u32` little-endian |
+
+Mémoire : 1 Mio, base `0x1000`, pile en `r29` (haut mémoire), `r0` toujours nul.
+Écran : 320x180, affiché en 3x dans une fenêtre 960x540.
+
+Jeu minimal vérifié (quitte tout de suite), 22 octets :
+
+    47 50 58 47 01 00 00 10 00 00 08 00 00 00 0A 00 02 24 0C 00 00 00
+
+`0A 00 02 24` = `addiu r2, r0, 10` (numéro de syscall), `0C 00 00 00` = `syscall`.
+
+### Appels système (`r2` = numéro, arguments `r4` à `r7`)
+
+| `r2` | Effet |
+|---|---|
+| 1 | couleur courante = `r4` rouge, `r5` vert, `r6` bleu |
+| 2 | rectangle plein : `r4` x, `r5` y, `r6` largeur, `r7` hauteur |
+| 3 | fin d'image (le jeu tourne à 60 Hz) |
+| 4 | entrées dans `r2` : bit 1 gauche, 2 droite, 4 saut/A, 8 bas (ou Échap sur la VM d'origine), 16 B, 32 Z |
+| 5 | efface l'écran avec la couleur courante |
+| 7 | affiche `r4` (sans effet dans l'émulateur) |
+| 10 | quitter |
+
+L'émulateur propose en jeu : menu `MENU`/`PAUSE`, `REPRENDRE`, `RECOMMENCER`,
+`CHARGER`, `ACCUEIL`, vitesse d'exécution 1x à 3x, lissage, scanlines, taille du pad
+et mode gaucher. Le pad affiché associe le joystick aux directions (bits 1, 2, 4, 8),
+`A` au bit 4, `B` au bit 16, `Z` au bit 32.
 
 ### Exports
 Dans les modes `SPRITES` et `SCENE`, trois boutons exportent le projet courant :
@@ -181,15 +232,19 @@ Exemples complets :
 - `pyxora_ui.hpp` : panneaux, boutons, curseurs et focus volume
 - `pyxora25.hpp` : scènes 2.5D `.gpx25`, rendu isométrique, picking, gameplay `Game25`
 - `pyxora_editor25.hpp` : éditeur 2.5D réutilisable (palette, objets, gomme, annulation, viewport)
+- `pyxora_gpx.hpp` : VM GPX 32 bits, décompression DEFLATE/ZIP, conteneur XVG1, rendu 320x180
+- `pyxora_settings.hpp`, `pyxora_settings_ui.hpp` : réglages persistants et fenêtre ImGui
+- `pyxora_imgui.cpp`, `pyxora_imgui.hpp` : backend ImGui logiciel (Canvas ARGB)
+- `gpx_demo.hpp` : jeu de démonstration GPXG embarqué
 - `pyxora_export.hpp` : parseur `.pyx`, assembleur GPX, assembleur MIPS/ELF/PBP, SFO et kit APK
-- `gpxgame.cpp` : application GPX Game (accueil, éditeur 2.5D, import/export, jeu à pad virtuel)
+- `gpxgame.cpp` : application GPX Game, émulateur GPX (accueil, import, exécution, pad, pause et réglages ImGui)
 - `player.cpp` : lecteur autonome embarqué dans un APK exporté
 - `platform_x11.cpp` : fenêtre, entrées et affichage X11
 - `android/` : activités Java (`PyxoraActivity`, `GpxActivity`), backend JNI, manifestes,
   scripts de construction (`build.sh`, `build_gpxgame.sh`, `export.sh`)
 - `examples/` : cinq jeux d'exemple
 - `assets/` : images PNG et sons WAV
-- `third_party/` : `stb_image.h` (licence MIT, voir `THIRD_PARTY.md`)
+- `third_party/` : `stb_image.h` et Dear ImGui 1.92.9 (licences MIT, voir `THIRD_PARTY.md`)
 - `tests/` : tests sans fenêtre avec plateforme factice
 
 ## Limites connues
@@ -205,6 +260,9 @@ Exemples complets :
 - Export GPX limité à un joueur, des objets solides et des objets à collecter, sans animation ni son
 - Export PSP/PPSSPP validé par structure ELF/PBP/SFO et exécution dans un interpréteur MIPS de test avec appels HLE simulés, pas dans PPSSPP réel
 - L'APK Android et l'APK de jeu exporté n'ont pas encore été validés sur un téléphone physique
+- L'émulateur GPX a été validé sans fenêtre (VM, ZIP, XVG1, rendu, réglages, captures) mais pas sur un téléphone physique pour l'import Android et le tactile ; le conteneur `.xv` (`XVG1`) est une définition propre à ce dépôt, aucun format `.xv` ou `.pgx` externe n'existait localement
+- Le bit 8 des entrées correspond à « bas » sur le joystick de l'émulateur et à Échap dans la VM GPX d'origine ; les jeux qui testent ce bit comme « quitter » doivent en tenir compte
+- Le rendu ImGui est logiciel (police vectorielle ProggyForever) sans backend GPU
 
 ## Licence
 Tous droits réservés. Voir `LICENSE`.

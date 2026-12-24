@@ -8,6 +8,13 @@ endif()
 
 find_package(X11 REQUIRED)
 
+set(PYXORA_IMGUI_SOURCES
+  pyxora_imgui.cpp
+  third_party/imgui/imgui.cpp
+  third_party/imgui/imgui_draw.cpp
+  third_party/imgui/imgui_tables.cpp
+  third_party/imgui/imgui_widgets.cpp)
+
 function(pyxora_app name source)
   add_executable(${name} ${source} platform_x11.cpp)
   target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${X11_INCLUDE_DIR})
@@ -18,7 +25,10 @@ endfunction()
 pyxora_app(demo demo.cpp)
 pyxora_app(ui_demo ui_demo.cpp)
 pyxora_app(editor editor.cpp)
-pyxora_app(gpxgame gpxgame.cpp)
+add_executable(gpxgame gpxgame.cpp platform_x11.cpp ${PYXORA_IMGUI_SOURCES})
+target_include_directories(gpxgame PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${X11_INCLUDE_DIR})
+target_link_libraries(gpxgame PRIVATE ${X11_LIBRARIES})
+target_compile_options(gpxgame PRIVATE -Wall -Wextra)
 pyxora_app(platformer examples/platformer.cpp)
 pyxora_app(shooter examples/shooter.cpp)
 pyxora_app(puzzle examples/puzzle.cpp)
@@ -58,3 +68,8 @@ add_executable(test_phase5 tests/test_phase5.cpp)
 target_include_directories(test_phase5 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(test_phase5 PRIVATE -Wall -Wextra)
 add_test(NAME phase5 COMMAND test_phase5)
+
+add_executable(test_phase6 tests/test_phase6.cpp)
+target_include_directories(test_phase6 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_phase6 PRIVATE -Wall -Wextra)
+add_test(NAME phase6 COMMAND test_phase6)

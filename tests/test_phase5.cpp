@@ -94,7 +94,7 @@ void testSerialization() {
   for (const auto& o : resized.objs) CHECK(o.x < 8.f && o.y < 8.f);
 
   std::string text = g25::serialize(s);
-  CHECK(text.rfind("GPX25 2\n", 0) == 0);
+  CHECK(text.rfind("GPX25 3\n", 0) == 0);
   CHECK(text.find("END\n") != std::string::npos);
   g25::Scene r;
   CHECK(g25::parse(text, r));
@@ -128,7 +128,12 @@ void testSerialization() {
   CHECK(g25::parse("GPX25 2\nSIZE 2 2\nT 0 0 5 0\nOBJ 6 1 1\nEND\n", legacy));
   CHECK(legacy.kindAt(0, 0) == g25::Wall && legacy.count(g25::Spike) == 1);
 
-  CHECK(!g25::parse("GPX25 3\nSIZE 2 2\nEND\n", bad));
+  g25::Scene v3;
+  CHECK(g25::parse("GPX25 3\nMODE 2\nTIME 90\nSIZE 2 2\nEND\n", v3));
+  CHECK(v3.mode == g25::Arena && near(v3.timeLimit, 90.f));
+  CHECK(!g25::parse("GPX25 3\nMODE 9\nSIZE 2 2\nEND\n", bad));
+  CHECK(!g25::parse("GPX25 3\nMODE 1\nTIME 5\nSIZE 2 2\nEND\n", bad));
+  CHECK(!g25::parse("GPX25 2\nMODE 1\nSIZE 2 2\nEND\n", bad));
   CHECK(!g25::parse("GPX25 2\nSIZE 2 2\nT 0 0 9 0\nEND\n", bad));
   CHECK(!g25::parse("GPX25 1\nSIZE 2 2\nT 0 0 0 9\nEND\n", bad));
   CHECK(!g25::parse("GPX25 1\nSIZE 2 2\nT 2 2 1 0\nEND\n", bad));

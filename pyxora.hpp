@@ -941,9 +941,28 @@ class Pyxora : public Game {
     return loadWav(platform_ ? platform_->readFile(path) : readBytes(path));
   }
   void play(const Sound& s, float volume = 1.f) {
-    if (platform_ && s.valid()) platform_->playAudio(s, volume);
+    if (!platform_ || !s.valid() || audioMute_) return;
+    volume = std::clamp(volume * audioMaster_ * audioSfx_, 0.f, 1.f);
+    if (volume <= 0.001f) return;
+    platform_->playAudio(s, volume);
   }
   void playSound(const std::string& path, float volume = 1.f) { play(loadSound(path), volume); }
+  // Reglages audio appliques a tous les sons du jeu (0..1 chacun).
+  void setAudioGain(float master, float sfx, bool mute) {
+    audioMaster_ = std::clamp(master, 0.f, 1.f);
+    audioSfx_ = std::clamp(sfx, 0.f, 1.f);
+    audioMute_ = mute;
+  }
+  float audioMaster() const { return audioMaster_; }
+  float audioSfx() const { return audioSfx_; }
+  bool audioMuted() const { return audioMute_; }
+  // Pad virtuel : taille et cote (gaucher).
+  void setPadScale(float s) { padScale_ = std::clamp(s, 0.7f, 1.45f); }
+  float padScale() const { return padScale_; }
+  void setPadLeft(bool on) { padLeft_ = on; }
+  bool padLeft() const { return padLeft_; }
+  // Acces au framebuffer courant (utilise par la couche ImGui logicielle).
+  Canvas* canvas() { return cv_; }
 
   // sauvegarde simple clé/valeur dans le dossier de données de l'application
   std::string dataPath(const std::string& name) const {
@@ -1137,14 +1156,22 @@ class Pyxora : public Game {
     float sx = 0, sy = 0, sr = 0, kr = 0;
     float bx[3] = {}, by[3] = {}, br = 0;
   };
-  static PadLayout padLayoutFor(int w, int h) {
+  PadLayout padLayoutFor(int w, int h) const {
     PadLayout l;
-    float k = std::min(w / 960.f, h / 540.f);
+    float k = std::min(w / 960.f, h / 540.f) * padScale_;
     l.sr = 78 * k; l.kr = 32 * k; l.br = 34 * k;
-    l.sx = 112 * k; l.sy = float(h) - 112 * k;
-    l.bx[0] = float(w) - 176 * k; l.by[0] = float(h) - 100 * k;  // A
-    l.bx[1] = float(w) - 76 * k;  l.by[1] = float(h) - 100 * k;  // B
-    l.bx[2] = float(w) - 106 * k; l.by[2] = float(h) - 192 * k;  // Z
+    if (!padLeft_) {
+      l.sx = 112 * k; l.sy = float(h) - 112 * k;
+      l.bx[0] = float(w) - 176 * k; l.by[0] = float(h) - 100 * k;  // A
+      l.bx[1] = float(w) - 76 * k;  l.by[1] = float(h) - 100 * k;  // B
+      l.bx[2] = float(w) - 106 * k; l.by[2] = float(h) - 192 * k;  // Z
+    } else {
+      // Gaucher : joystick a droite, boutons a gauche.
+      l.sx = float(w) - 112 * k; l.sy = float(h) - 112 * k;
+      l.bx[0] = 176 * k; l.by[0] = float(h) - 100 * k;
+      l.bx[1] = 76 * k;  l.by[1] = float(h) - 100 * k;
+      l.bx[2] = 106 * k; l.by[2] = float(h) - 192 * k;
+    }
     return l;
   }
   void updateTouch(Input& in) {
@@ -1331,6 +1358,10 @@ class Pyxora : public Game {
   Input* in_ = nullptr;
   float dt_ = 1.f / 60.f, t_ = 0;
   uint32_t seed_ = 2463534242u;
+  float audioMaster_ = 1.f, audioSfx_ = 1.f;
+  bool audioMute_ = false;
+  float padScale_ = 1.f;
+  bool padLeft_ = false;
 };
 
 }  // namespace pyx

@@ -20,6 +20,26 @@ constexpr int TILE_COUNT = 6, OBJ_COUNT = 7;
 
 enum TileKind { Grass = 0, Stone = 1, Wood = 2, Water = 3, Lava = 4, Wall = 5 };
 enum ObjType { Spawn = 0, Coin = 1, Slime = 2, Crate = 3, Goal = 4, Heart = 5, Spike = 6 };
+enum GameMode { Adventure = 0, Race = 1, Arena = 2, Smash = 3 };
+constexpr int MODE_COUNT = 4;
+
+inline const char* modeName(int m) {
+  switch (m) {
+    case Race: return "COURSE";
+    case Arena: return "ARENE";
+    case Smash: return "CASSE";
+    default: return "AVENTURE";
+  }
+}
+
+inline const char* modeDesc(int m) {
+  switch (m) {
+    case Race: return "Chrono : atteins la sortie avant la fin du temps";
+    case Arena: return "Bats tous les slimes pour ouvrir la sortie";
+    case Smash: return "Casse toutes les caisses pour ouvrir la sortie";
+    default: return "Ramasse les pieces puis atteins la sortie";
+  }
+}
 
 inline const char* tileName(int k) {
   switch (k) {
@@ -53,6 +73,8 @@ struct Scene {
   };
   std::string name = "NIVEAU 1";
   int cols = 12, rows = 12;
+  int mode = Adventure;
+  float timeLimit = 60.f;
   std::vector<uint8_t> tile, height;
   std::vector<Obj> objs;
 
@@ -98,6 +120,8 @@ struct Scene {
   Scene resized(int nc, int nr) const {
     Scene out;
     out.name = name;
+    out.mode = std::clamp(mode, 0, MODE_COUNT - 1);
+    out.timeLimit = timeLimit;
     out.resize(nc, nr);
     int cc = std::min(cols, out.cols), rr = std::min(rows, out.rows);
     for (int r = 0; r < rr; ++r)
@@ -160,6 +184,8 @@ inline Scene makeStarterScene() {
 inline Scene makeBlankScene(int c = 12, int r = 12) {
   Scene s;
   s.name = "MON JEU";
+  s.mode = Adventure;
+  s.timeLimit = 60.f;
   c = std::clamp(c, 4, MAX_COLS);
   r = std::clamp(r, 4, MAX_ROWS);
   s.resize(c, r, Grass, 0);
@@ -171,6 +197,81 @@ inline Scene makeBlankScene(int c = 12, int r = 12) {
   s.addObj(Coin, float(c) / 2.f + 1.5f, float(midR) + 1.5f);
   s.setTile(c / 2, midR, Stone, 0);
   s.addObj(Slime, float(c) - 3.5f, float(r) / 2.f);
+  return s;
+}
+
+// Genere un niveau de depart jouable pour un type de jeu et une taille carree.
+inline Scene makeModeScene(int mode, int size) {
+  size = std::clamp(size, 8, MAX_COLS);
+  mode = std::clamp(mode, 0, MODE_COUNT - 1);
+  if (mode == Adventure) {
+    Scene s = makeBlankScene(size, size);
+    s.mode = Adventure;
+    s.name = "AVENTURE";
+    return s;
+  }
+  Scene s;
+  s.resize(size, size, Grass, 0);
+  s.mode = mode;
+  if (mode == Race) {
+    s.name = "COURSE";
+    s.timeLimit = float(40 + size);  // 48 s en 8x8, 64 s en 24x24
+    s.addObj(Spawn, 1.5f, float(size) - 1.5f);
+    s.addObj(Goal, float(size) - 1.5f, 1.5f);
+    int mid = size / 2;
+    for (int r = 2; r < size - 2; ++r) {
+      if (r % 3 == 0) continue;  // passage libre
+      s.setTile(mid, r, Water, 0);
+      if (size >= 12 && r % 3 == 1 && mid > 2) s.setTile(mid - 1, r, Wall, 0);
+    }
+    for (int i = 0; i < 4; ++i) {
+      float t = float(i) / 3.f;
+      s.addObj(Coin, 2.5f + t * float(size - 5), float(size) - 2.5f - t * float(size - 5));
+    }
+    s.addObj(Slime, float(mid) - 2.5f, float(size) * 0.5f);
+    s.addObj(Heart, float(size) - 2.5f, float(size) - 2.5f);
+    return s;
+  }
+  // Arene et Casse : salle fermee par un mur sur le pourtour.
+  for (int i = 0; i < size; ++i) {
+    s.setTile(i, 0, Wall, 0);
+    s.setTile(i, size - 1, Wall, 0);
+    s.setTile(0, i, Wall, 0);
+    s.setTile(size - 1, i, Wall, 0);
+  }
+  s.addObj(Spawn, float(size) / 2.f, float(size) - 1.5f);
+  s.addObj(Goal, float(size) / 2.f, 1.5f);
+  if (mode == Arena) {
+    s.name = "ARENE";
+    s.timeLimit = 90.f;
+    int n = 3 + size / 6;
+    float cx = float(size) * 0.5f, cy = float(size) * 0.5f;
+    float rad = float(size) * 0.27f;
+    for (int i = 0; i < n; ++i) {
+      float a = 6.2831853f * float(i) / float(n) + 0.4f;
+      float x = std::clamp(cx + std::cos(a) * rad, 1.6f, float(size) - 1.6f);
+      float y = std::clamp(cy + std::sin(a) * rad, 1.6f, float(size) - 2.6f);
+      s.addObj(Slime, x, y);
+    }
+    s.addObj(Coin, cx - 1.5f, cy - 1.5f);
+    s.addObj(Coin, cx + 1.5f, cy + 1.5f);
+    s.addObj(Heart, 2.5f, 2.5f);
+    if (size >= 12) { s.setTile(size / 2, size / 2, Stone, 0); }
+    return s;
+  }
+  // Smash : caisses a casser.
+  s.name = "CASSE";
+  s.timeLimit = 75.f;
+  int n = 4 + size / 6;
+  int spanC = std::max(1, size - 4), spanR = std::max(1, size - 6);
+  for (int i = 0; i < n; ++i) {
+    int c = 2 + (i * 5) % spanC;
+    int r = 3 + (i * 3) % spanR;
+    s.addObj(Crate, float(c) + 0.5f, float(r) + 0.5f);
+  }
+  s.addObj(Slime, float(size) - 3.5f, 3.5f);
+  s.addObj(Heart, 2.5f, float(size) - 2.5f);
+  s.addObj(Coin, float(size) / 2.f, float(size) / 2.f);
   return s;
 }
 
@@ -191,8 +292,10 @@ inline std::string cleanName(const std::string& n) {
 
 inline std::string serialize(const Scene& s) {
   std::ostringstream o;
-  o << "GPX25 2\n";
+  o << "GPX25 3\n";
   o << "NAME " << cleanName(s.name) << "\n";
+  o << "MODE " << std::clamp(s.mode, 0, MODE_COUNT - 1) << "\n";
+  o << "TIME " << int(std::lround(std::clamp(s.timeLimit, 10.f, 600.f))) << "\n";
   o << "SIZE " << s.cols << " " << s.rows << "\n";
   for (int r = 0; r < s.rows; ++r)
     for (int c = 0; c < s.cols; ++c) {
@@ -214,6 +317,7 @@ inline bool parse(const std::string& text, Scene& out) {
   int version = 0;
   if (line == "GPX25 1") version = 1;
   else if (line == "GPX25 2") version = 2;
+  else if (line == "GPX25 3") version = 3;
   else return false;
   Scene tmp;
   bool sizeSet = false, ended = false;
@@ -228,6 +332,14 @@ inline bool parse(const std::string& text, Scene& out) {
       std::string rest;
       std::getline(ls, rest);
       tmp.name = cleanName(rest);
+    } else if (tag == "MODE") {
+      int m = 0;
+      if (version < 3 || !(ls >> m) || m < 0 || m >= MODE_COUNT) return false;
+      tmp.mode = m;
+    } else if (tag == "TIME") {
+      float t = 0;
+      if (version < 3 || !(ls >> t) || !std::isfinite(t) || t < 10.f || t > 600.f) return false;
+      tmp.timeLimit = t;
     } else if (tag == "SIZE") {
       int c = 0, r = 0;
       if (sizeSet || !(ls >> c >> r) || c < 1 || c > MAX_COLS || r < 1 || r > MAX_ROWS) return false;
@@ -577,18 +689,19 @@ struct Game25 {
   float fgx = 0, fgy = 1;
   float dashDX = 0, dashDY = 1;
   bool grounded = true, dashActive = false;
-  int hearts = 3, score = 0, coinsTotal = 0, coinsGot = 0, slimesTotal = 0;
+  int hearts = 3, score = 0, coinsTotal = 0, coinsGot = 0, slimesTotal = 0, cratesTotal = 0;
   bool hasSpawn = false, hasGoal = false, won = false, lost = false;
-  float invuln = 0, attackT = 0, attackCd = 0, dashT = 0, dashCd = 0, time = 0;
+  float invuln = 0, attackT = 0, attackCd = 0, dashT = 0, dashCd = 0, time = 0, timeLeft = 0;
   uint32_t events = 0;
 
   void reset(const Scene& s) {
     scene = s;
     rts.clear();
-    coinsTotal = coinsGot = slimesTotal = 0;
+    coinsTotal = coinsGot = slimesTotal = cratesTotal = 0;
     hasSpawn = hasGoal = false;
     hearts = 3; score = 0;
     won = lost = false;
+    timeLeft = scene.mode == Race ? scene.timeLimit : 0.f;
     jumpZ = vz = floorZ = invuln = attackT = attackCd = dashT = dashCd = 0;
     grounded = true; dashActive = false;
     fgx = 0; fgy = 1;
@@ -604,6 +717,7 @@ struct Game25 {
       if (o.type == Spawn && !hasSpawn) { sx = o.x; sy = o.y; hasSpawn = true; }
       if (o.type == Coin) ++coinsTotal;
       if (o.type == Slime) ++slimesTotal;
+      if (o.type == Crate) ++cratesTotal;
       if (o.type == Goal) hasGoal = true;
       rts.push_back(r);
     }
@@ -719,6 +833,7 @@ struct Game25 {
     events = 0;
     if (won || lost) return;
     time += dt;
+    if (scene.mode == Race) timeLeft = std::max(0.f, scene.timeLimit - time);
     invuln = std::max(0.f, invuln - dt);
     attackT = std::max(0.f, attackT - dt);
     attackCd = std::max(0.f, attackCd - dt);
@@ -828,26 +943,41 @@ struct Game25 {
         events |= EvHeal;
       } else if (r.o.type == Spike && d2 < 0.42f * 0.42f && jumpZ < 0.25f) {
         if (invuln <= 0) hurt(r.o.x, r.o.y);
-      } else if (r.o.type == Goal && d2 < 0.68f * 0.68f && coinsGot >= coinsTotal) {
+      } else if (r.o.type == Goal && d2 < 0.68f * 0.68f && goalOpen()) {
         won = true;
         score += 500;
+        if (scene.mode == Race) score += int(timeLeft) * 10;
         events |= EvWin;
       }
     }
     if (!won && !lost && !hasGoal) {
-      if (coinsTotal > 0 && coinsGot >= coinsTotal) {
-        won = true;
-        score += 500;
-        events |= EvWin;
-      } else if (coinsTotal == 0 && slimesTotal > 0) {
-        int alive = 0;
-        for (const auto& r : rts) if (r.active && r.o.type == Slime) ++alive;
-        if (alive == 0) {
+      if (scene.mode == Arena) {
+        if (slimesTotal > 0 && slimesLeft() == 0) {
+          won = true; score += 500; events |= EvWin;
+        }
+      } else if (scene.mode == Smash) {
+        if (cratesTotal > 0 && cratesLeft() == 0) {
+          won = true; score += 500; events |= EvWin;
+        }
+      } else if (scene.mode == Adventure) {
+        if (coinsTotal > 0 && coinsGot >= coinsTotal) {
           won = true;
           score += 500;
           events |= EvWin;
+        } else if (coinsTotal == 0 && slimesTotal > 0) {
+          int alive = 0;
+          for (const auto& r : rts) if (r.active && r.o.type == Slime) ++alive;
+          if (alive == 0) {
+            won = true;
+            score += 500;
+            events |= EvWin;
+          }
         }
       }
+    }
+    if (!won && !lost && scene.mode == Race && timeLeft <= 0.f) {
+      lost = true;
+      events |= EvLose;
     }
   }
 
@@ -862,6 +992,20 @@ struct Game25 {
     for (const auto& r : rts) if (r.active && r.o.type == Slime) ++n;
     return n;
   }
+  int cratesLeft() const {
+    int n = 0;
+    for (const auto& r : rts) if (r.active && r.o.type == Crate) ++n;
+    return n;
+  }
+  // La sortie s'ouvre selon le type de jeu.
+  bool goalOpen() const {
+    switch (scene.mode) {
+      case Race: return true;
+      case Arena: return slimesLeft() == 0;
+      case Smash: return cratesLeft() == 0;
+      default: return coinsGot >= coinsTotal;
+    }
+  }
   bool allCoins() const { return coinsGot >= coinsTotal; }
   float faceScreenX() const {
     // Vecteur grille -> ecran iso : (dx - dy, (dx + dy) * 0.5).
@@ -872,6 +1016,22 @@ struct Game25 {
   std::string objective() const {
     if (lost) return "PERDU";
     if (won) return "NIVEAU TERMINE";
+    if (scene.mode == Race) {
+      int sec = int(std::ceil(timeLeft));
+      return "CHRONO " + std::to_string(sec) + "S" + (hasGoal ? " ATTEINS LA SORTIE" : "");
+    }
+    if (scene.mode == Arena) {
+      std::string t = "SLIMES " + std::to_string(slimesTotal - slimesLeft()) + "/" +
+                      std::to_string(slimesTotal);
+      if (slimesLeft() == 0 && hasGoal) t += " SORTIE OUVERTE";
+      return t;
+    }
+    if (scene.mode == Smash) {
+      std::string t = "CAISSES " + std::to_string(cratesTotal - cratesLeft()) + "/" +
+                      std::to_string(cratesTotal);
+      if (cratesLeft() == 0 && hasGoal) t += " SORTIE OUVERTE";
+      return t;
+    }
     if (hasGoal && coinsTotal > 0)
       return "PIECES " + std::to_string(coinsGot) + "/" + std::to_string(coinsTotal) + " PUIS SORTIE";
     if (hasGoal) return "ATTEINS LA SORTIE";
@@ -902,6 +1062,9 @@ inline SceneCheck validateScene(const Scene& s) {
     return {false, "SORTIE BLOQUEE"};
   if (spawn->x == goal->x && spawn->y == goal->y)
     return {false, "DEPART SUR SORTIE"};
+  if (s.mode == Race && s.timeLimit < 10.f) return {false, "TEMPS TROP COURT"};
+  if (s.mode == Arena && s.count(Slime) == 0) return {false, "AJOUTE UN SLIME"};
+  if (s.mode == Smash && s.count(Crate) == 0) return {false, "AJOUTE UNE CAISSE"};
   return {true, "NIVEAU JOUABLE"};
 }
 
