@@ -324,6 +324,7 @@ struct Vm {
   std::string err;
   uint32_t errAddr = 0;
   uint32_t input = 0;
+  std::string savePath;  // chemin de sauvegarde (vide = aucune)
 
   Vm() : mem(MEMSZ, 0), fb(size_t(GW * GH), 0xFF000000u) {}
   void reset() {

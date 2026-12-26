@@ -332,3 +332,4 @@ Top-down shooter (`games/zone_rouge/main.c`) : joystick pour bouger, A pour tire
 dans la direction visee, vagues d'ennemis, record sauvegarde.
 
     tools/gpxcc games/zone_rouge/main.c -o builds/zone_rouge.gpxg --pack
+- Correctif compilation : ajout du champ `savePath` dans `gpx::Vm` (chemin des sauvegardes .sav).
