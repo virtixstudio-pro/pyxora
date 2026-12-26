@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -29,6 +30,22 @@ constexpr int W = 960, H = 540;
 
 std::string truncateText(const std::string& s, size_t n) {
   return s.size() <= n ? s : s.substr(0, n);
+}
+
+bool saveBmp(Pyxora& g, const std::string& path, const std::vector<uint32_t>& fb, int w, int h, int s) {
+  int w2 = w * s, h2 = h * s, row = (w2 * 3 + 3) & ~3;
+  uint32_t size = 54 + row * h2;
+  std::vector<uint8_t> o(size, 0);
+  auto p32 = [&](int at, uint32_t v) { for (int i = 0; i < 4; i++) o[at + i] = uint8_t(v >> (8 * i)); };
+  o[0] = 'B'; o[1] = 'M'; p32(2, size); p32(10, 54); p32(14, 40);
+  p32(18, w2); p32(22, h2); o[26] = 1; o[28] = 24; p32(34, row * h2);
+  for (int y = 0; y < h2; y++)
+    for (int x = 0; x < w2; x++) {
+      uint32_t c = fb[size_t(y / s) * w + x / s];
+      uint8_t* p = &o[54 + size_t(h2 - 1 - y) * row + x * 3];
+      p[0] = c & 255; p[1] = (c >> 8) & 255; p[2] = (c >> 16) & 255;
+    }
+  return g.writeFile(path, o);
 }
 
 struct Recent {
@@ -61,7 +78,7 @@ std::string shortHash(const std::vector<uint8_t>& b) {
 }
 
 void ensureTree(Pyxora& g) {
-  const char* dirs[] = {"", "games", "videos", "saves", "config"};
+  const char* dirs[] = {"", "games", "videos", "saves", "screens", "config"};
   for (const char* d : dirs) mkdir(libPath(g, d).c_str(), 0755);
   if (g.readText(libPath(g, "config/init.cfg")).empty())
     g.writeText(libPath(g, "config/init.cfg"), "version=1\n");
@@ -383,6 +400,10 @@ int main() {
         } else if (!vm.exited && vm.err.empty()) {
           for (int i = 0; i < settings.speed; ++i) {
             if (!vm.runFrame(mask)) break;
+            for (const auto& sq : vm.sounds)
+              g.play(makeTone(float(std::clamp(sq.hz, 40, 4000)), std::clamp(sq.ms, 10, 2000) / 1000.f, 0.4f),
+                     settings.effectiveGain(std::clamp(sq.vol, 0, 100) / 100.f));
+            vm.sounds.clear();
             if (vm.exited) break;
           }
         }
@@ -393,7 +414,17 @@ int main() {
       // Petite barre de menu toujours accessible.
       if (button(g, "MENU", 8, 6, 76, 28) && !overlay) showSettings = true;
       if (!showSettings && button(g, "PAUSE", 90, 6, 80, 28)) showSettings = true;
-      if (statusT > 0) g.text(180, 14, truncateText(status, 36), colors::yellow, 1);
+      if (!showSettings && !isVideo && !overlay) {
+        if (button(g, "SAUVER", 176, 6, 84, 28))
+          setStatus(!vm.savePath.empty() && g.writeFile(vm.savePath + ".state", vm.saveState()) ? "ETAT SAUVE" : "ECHEC SAUVEGARDE");
+        if (button(g, "CHARGER", 266, 6, 92, 28))
+          setStatus(!vm.savePath.empty() && vm.loadState(g.readFile(vm.savePath + ".state")) ? "ETAT CHARGE" : "AUCUN ETAT");
+        if (button(g, "PHOTO", 364, 6, 80, 28)) {
+          std::string sp = libPath(g, "screens/gpx_" + std::to_string(long(time(nullptr))) + ".bmp");
+          setStatus(saveBmp(g, sp, vm.fb, gpx::GW, gpx::GH, 3) ? "PHOTO ENREGISTREE" : "ECHEC PHOTO");
+        }
+      }
+      if (statusT > 0) g.text(452, 14, truncateText(status, 28), colors::yellow, 1);
 
       if (settings.showFps) {
         char fb[24];

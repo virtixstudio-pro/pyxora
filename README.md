@@ -333,3 +333,4 @@ dans la direction visee, vagues d'ennemis, record sauvegarde.
 
     tools/gpxcc games/zone_rouge/main.c -o builds/zone_rouge.gpxg --pack
 - Correctif compilation : ajout du champ `savePath` dans `gpx::Vm` (chemin des sauvegardes .sav).
+- GPX Game : capture d'écran (bouton PHOTO, .bmp dans `screens/`), états SAUVER / CHARGER (`<jeu>.sav.state`), API GPX : syscalls 11 à 14 (GPU virtuel), 20/21 (sauvegarde du jeu) et 30 (son : Hz, ms, volume).

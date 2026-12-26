@@ -9,6 +9,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -324,6 +327,31 @@ struct Vm {
   std::string err;
   uint32_t errAddr = 0;
   uint32_t input = 0;
+  std::vector<uint8_t> saveState() const {
+    std::vector<uint8_t> o;
+    auto p32 = [&](uint32_t v) { for (int i = 0; i < 4; i++) o.push_back(uint8_t(v >> (8 * i))); };
+    p32(0x53585047u);
+    for (int i = 0; i < 32; i++) p32(r[i]);
+    p32(hi); p32(lo); p32(pc); p32(cr); p32(cg); p32(cb);
+    p32(uint32_t(frame)); p32(delayed ? 1 : 0); p32(inDelay ? 1 : 0); p32(delayTarget); p32(uint32_t(version));
+    o.insert(o.end(), mem.begin(), mem.end());
+    return o;
+  }
+  bool loadState(const std::vector<uint8_t>& in) {
+    const size_t head = 4 * (1 + 32 + 6 + 5);
+    if (in.size() != head + mem.size()) return false;
+    size_t k = 0;
+    auto g32 = [&]() { uint32_t v = 0; for (int i = 0; i < 4; i++) v |= uint32_t(in[k++]) << (8 * i); return v; };
+    if (g32() != 0x53585047u) return false;
+    for (int i = 0; i < 32; i++) r[i] = g32();
+    hi = g32(); lo = g32(); pc = g32();
+    cr = uint8_t(g32()); cg = uint8_t(g32()); cb = uint8_t(g32());
+    frame = int(g32()); delayed = g32() != 0; inDelay = g32() != 0; delayTarget = g32(); version = int(g32());
+    std::copy(in.begin() + head, in.end(), mem.begin());
+    quit = frameDone = exited = false;
+    err.clear();
+    return true;
+  }
   std::string savePath;  // chemin de sauvegarde (vide = aucune)
 
   Vm() : mem(MEMSZ, 0), fb(size_t(GW * GH), 0xFF000000u) {}
@@ -346,6 +374,75 @@ struct Vm {
     if (err.empty()) { err = msg; errAddr = a; }
   }
   bool inRange(uint32_t a, uint32_t n) const { return a + n >= a && a + n <= MEMSZ; }
+  struct SndReq { int hz, ms, vol; };
+  std::vector<SndReq> sounds;
+  void gpxLine(int x0, int y0, int x1, int y1) {
+    int dx = std::abs(x1 - x0), dy = -std::abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, e = dx + dy;
+    for (int n = 0; n < 2000; ++n) {
+      fillRect(x0, y0, 1, 1);
+      if (x0 == x1 && y0 == y1) break;
+      int e2 = 2 * e;
+      if (e2 >= dy) { e += dy; x0 += sx; }
+      if (e2 <= dx) { e += dx; y0 += sy; }
+    }
+  }
+  void gpxTri(uint32_t a) {
+    if (!inRange(a, 24)) { fail("triangle invalide", a); return; }
+    int32_t p[6];
+    std::memcpy(p, &mem[a], 24);
+    int ymin = std::max(std::min({p[1], p[3], p[5]}), 0), ymax = std::min(std::max({p[1], p[3], p[5]}), GH - 1);
+    for (int y = ymin; y <= ymax; ++y) {
+      int lo2 = 1 << 30, hi2 = -(1 << 30);
+      for (int e = 0; e < 3; ++e) {
+        int xa = p[e * 2], ya = p[e * 2 + 1], xb = p[(e * 2 + 2) % 6], yb = p[(e * 2 + 3) % 6];
+        if (ya == yb) { if (y == ya) { lo2 = std::min({lo2, xa, xb}); hi2 = std::max({hi2, xa, xb}); } continue; }
+        if (y < std::min(ya, yb) || y > std::max(ya, yb)) continue;
+        int x = xa + int(int64_t(xb - xa) * (y - ya) / (yb - ya));
+        lo2 = std::min(lo2, x); hi2 = std::max(hi2, x);
+      }
+      if (lo2 <= hi2) fillRect(lo2, y, hi2 - lo2 + 1, 1);
+    }
+  }
+  void gpxCircle(int cx, int cy, int rad) {
+    rad = std::clamp(rad, 0, 512);
+    for (int dy = -rad; dy <= rad; ++dy) {
+      int dx = int(std::sqrt(double(rad * rad - dy * dy)));
+      fillRect(cx - dx, cy + dy, 2 * dx + 1, 1);
+    }
+  }
+  void gpxSprite(uint32_t a, int x, int y, uint32_t opt) {
+    if (!inRange(a, 4)) { fail("sprite invalide", a); return; }
+    int w = mem[a] | (mem[a + 1] << 8), h = mem[a + 2] | (mem[a + 3] << 8);
+    if (!inRange(a + 4, uint32_t(w) * uint32_t(h))) { fail("sprite invalide", a); return; }
+    int s = int((opt >> 8) & 15);
+    if (s < 1) s = 1;
+    bool mir = opt & 1;
+    uint8_t sr = cr, sg = cg, sb = cb;
+    for (int j = 0; j < h; ++j)
+      for (int i = 0; i < w; ++i) {
+        uint8_t v = mem[a + 4 + size_t(j) * w + (mir ? w - 1 - i : i)];
+        if (!v) continue;
+        cr = uint8_t(((v >> 5) & 7) * 255 / 7); cg = uint8_t(((v >> 2) & 7) * 255 / 7); cb = uint8_t((v & 3) * 255 / 3);
+        fillRect(x + i * s, y + j * s, s, s);
+      }
+    cr = sr; cg = sg; cb = sb;
+  }
+  uint32_t gpxSaveLoad(uint32_t a, uint32_t n) {
+    n = std::min<uint32_t>(n, 4096);
+    if (n == 0 || savePath.empty() || !inRange(a, n)) return 0;
+    std::ifstream f(savePath, std::ios::binary);
+    if (!f) return 0;
+    f.read(reinterpret_cast<char*>(&mem[a]), n);
+    return uint32_t(f.gcount());
+  }
+  uint32_t gpxSaveWrite(uint32_t a, uint32_t n) {
+    n = std::min<uint32_t>(n, 4096);
+    if (n == 0 || savePath.empty() || !inRange(a, n)) return 0;
+    std::ofstream f(savePath, std::ios::binary | std::ios::trunc);
+    if (!f) return 0;
+    f.write(reinterpret_cast<const char*>(&mem[a]), n);
+    return f.good() ? 1 : 0;
+  }
   uint32_t rd32(uint32_t a) {
     if (a % 4 || !inRange(a, 4)) { fail("lecture mot invalide", a); return 0; }
     uint32_t v;
@@ -407,6 +504,13 @@ struct Vm {
       case 1: cr = uint8_t(r[4]); cg = uint8_t(r[5]); cb = uint8_t(r[6]); break;
       case 2: fillRect(int(r[4]), int(r[5]), int(r[6]), int(r[7])); break;
       case 3: frameDone = true; break;
+      case 11: gpxLine(int(r[4]), int(r[5]), int(r[6]), int(r[7])); break;
+      case 12: gpxTri(r[4]); break;
+      case 13: gpxSprite(r[4], int(r[5]), int(r[6]), r[7]); break;
+      case 14: gpxCircle(int(r[4]), int(r[5]), int(r[6])); break;
+      case 20: r[2] = gpxSaveLoad(r[4], r[5]); break;
+      case 21: r[2] = gpxSaveWrite(r[4], r[5]); break;
+      case 30: if (sounds.size() < 8) sounds.push_back({int(r[4]), int(r[5]), int(r[6])}); break;
       case 4: r[2] = headless ? (2u | ((frame % 45 == 0) ? 4u : 0u)) : (input | 0u); break;
       case 5: {
         uint32_t col = 0xFF000000u | (uint32_t(cr) << 16) | (uint32_t(cg) << 8) | cb;

@@ -48,6 +48,7 @@ le resultat eventuel revient dans `r2`.
 | 14 | cercle plein : `r4` centre x, `r5` centre y, `r6` rayon (512 max) |
 | 20 | charge la sauvegarde : `r4` adresse, `r5` taille (4096 max) -> `r2` octets lus (0 si aucune) |
 | 21 | ecrit la sauvegarde : `r4` adresse, `r5` taille (4096 max) -> `r2` = 1 si ecrite |
+| 30 | son : `r4` frequence en Hz (40 a 4000), `r5` duree en ms (10 a 2000), `r6` volume (0 a 100) ; suit les reglages de volume et le mode muet |
 
 GPU virtuel : les syscalls 11 a 14 sont executes en natif par l'emulateur et ne
 consomment pas le budget d'instructions. Format d'un sprite : `u16` largeur,
