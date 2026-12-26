@@ -325,3 +325,10 @@ Syscalls 11 a 14 : ligne, triangle plein, sprite RGB332 (miroir, echelle) et
 cercle plein, dessines en natif par l'emulateur. Ils rendent possibles la 3D
 filaire, les polygones plats et les jeux a beaucoup de sprites. Demo :
 `games/gpu_demo/main.c`.
+
+### Jeu ZONE ROUGE
+
+Top-down shooter (`games/zone_rouge/main.c`) : joystick pour bouger, A pour tirer
+dans la direction visee, vagues d'ennemis, record sauvegarde.
+
+    tools/gpxcc games/zone_rouge/main.c -o builds/zone_rouge.gpxg --pack
