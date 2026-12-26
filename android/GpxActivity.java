@@ -8,6 +8,12 @@ import android.content.pm.PackageManager;
 import android.graphics.*;
 import android.media.*;
 import android.net.Uri;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import static android.opengl.GLES20.*;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -251,7 +257,7 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
     return super.dispatchKeyEvent(e);
   }
   int[] setup(int w, int h) { cw = w; ch = h; buf = new int[w * h]; bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); return buf; }
-  void frame() {
+  void frameSoft() {
     Canvas c = holder.lockCanvas(); if (c == null) return;
     bmp.setPixels(buf, 0, cw, 0, 0, cw, ch);
     int W = c.getWidth(), H = c.getHeight();
@@ -265,4 +271,50 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
   public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) {}
   public void surfaceDestroyed(SurfaceHolder h) {}
   @Override protected void onDestroy() { nativeQuit(); super.onDestroy(); }
+  boolean glInit, glFail, glEver; EGLDisplay eD; EGLSurface eS; EGLContext eC; int glTex; java.nio.IntBuffer ib; java.nio.FloatBuffer qv;
+  int sh(int t, String s) { int h = glCreateShader(t); glShaderSource(h, s); glCompileShader(h); return h; }
+  void killGL() {
+    try { EGL14.eglMakeCurrent(eD, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+      if (eS != null) EGL14.eglDestroySurface(eD, eS); if (eC != null) EGL14.eglDestroyContext(eD, eC); } catch (Throwable t) {}
+    eS = null; eC = null;
+  }
+  void initGL() {
+    eD = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+    int[] v = new int[2]; EGL14.eglInitialize(eD, v, 0, v, 1);
+    int[] ca = {EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_DEPTH_SIZE, 16, EGL14.EGL_NONE};
+    EGLConfig[] cf = new EGLConfig[1]; int[] n = new int[1];
+    EGL14.eglChooseConfig(eD, ca, 0, cf, 0, 1, n, 0);
+    if (n[0] < 1) throw new RuntimeException("cfg");
+    eC = EGL14.eglCreateContext(eD, cf[0], EGL14.EGL_NO_CONTEXT, new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
+    eS = EGL14.eglCreateWindowSurface(eD, cf[0], holder.getSurface(), new int[]{EGL14.EGL_NONE}, 0);
+    if (!EGL14.eglMakeCurrent(eD, eS, eS, eC)) throw new RuntimeException("egl");
+    int vs = sh(GL_VERTEX_SHADER, "attribute vec2 p;varying vec2 t;void main(){t=vec2(p.x*.5+.5,.5-p.y*.5);gl_Position=vec4(p,0.,1.);}");
+    int fs = sh(GL_FRAGMENT_SHADER, "precision mediump float;varying vec2 t;uniform sampler2D s;void main(){gl_FragColor=vec4(texture2D(s,t).bgr,1.);}");
+    int pr = glCreateProgram(); glAttachShader(pr, vs); glAttachShader(pr, fs); glBindAttribLocation(pr, 0, "p"); glLinkProgram(pr); glUseProgram(pr);
+    int[] tx = new int[1]; glGenTextures(1, tx, 0); glTex = tx[0]; glBindTexture(GL_TEXTURE_2D, glTex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cw, ch, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
+    ib = java.nio.ByteBuffer.allocateDirect(cw * ch * 4).order(java.nio.ByteOrder.nativeOrder()).asIntBuffer();
+    qv = java.nio.ByteBuffer.allocateDirect(32).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+    qv.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1}); qv.position(0);
+    glEnableVertexAttribArray(0); glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, qv);
+  }
+  void frame() {
+    if (glFail) { frameSoft(); return; }
+    if (!glInit) {
+      try { initGL(); glInit = true; glEver = true; }
+      catch (Throwable t) { killGL(); if (!glEver) { glFail = true; frameSoft(); } return; }
+    }
+    int W = sv.getWidth(), H = sv.getHeight(); if (W <= 0 || H <= 0) return;
+    float s = Math.min((float) W / cw, (float) H / ch);
+    int dw = (int) (cw * s), dh = (int) (ch * s);
+    dst.set((W - dw) / 2, (H - dh) / 2, (W + dw) / 2, (H + dh) / 2);
+    glViewport(0, 0, W, H); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+    glViewport(dst.left, H - dst.bottom, dw, dh);
+    ib.clear(); ib.put(buf); ib.position(0);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, GL_RGBA, GL_UNSIGNED_BYTE, ib);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    if (!EGL14.eglSwapBuffers(eD, eS)) { killGL(); glInit = false; }
+  }
 }

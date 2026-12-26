@@ -19,6 +19,7 @@
 #include "pyxora_gpx.hpp"
 #include "pyxora_settings_ui.hpp"
 #include "pyxora_ui.hpp"
+#include "race3d.hpp"
 
 using namespace pyx;
 
@@ -219,6 +220,8 @@ int main() {
   if (lastName.empty()) lastName = "DERNIER JEU";
   bool hasLast = !lastBytes.empty();
   bool loaded = false, importPending = false, showSettings = false;
+  r3d::Race3D race;
+  bool inRace = false;
   float fpsSmooth = 60.f, statusT = 0;
   std::string status;
   auto setStatus = [&](const std::string& s, float t = 3.f) {
@@ -316,7 +319,10 @@ int main() {
     const bool overlay = showSettings;
     bool testSound = false, settingsChanged = false, closeSettings = false;
 
-    if (!loaded) {
+    if (inRace) {
+      race.frame(g, dt);
+      if (button(g, "MENU", 8, 6, 76, 28)) inRace = false;
+    } else if (!loaded) {
       // ------------------------------------------------------- ACCUEIL
       vgradient(g, 0, 0, W, H, rgb(19, 24, 46), rgb(8, 10, 18));
       g.canvas()->circleAA(90.f, 500.f, 290.f, rgb(62, 108, 232, 22));
@@ -334,11 +340,12 @@ int main() {
         if (loadGame(gpxDemoGame(), "DEMO")) setStatus("DEMO CHARGE");
       }
       if (button(g, "PARAMETRES", 56, 322, 310, 44) && !overlay) showSettings = true;
+      if (button(g, "COURSE 3D", 56, 426, 310, 44) && !overlay) { race.reset(); inRace = true; }
       if (button(g, "VIDEO DEMO", 56, 374, 310, 44) && !overlay) {
         if (loadGame(gpxvDemoVideo(), "VIDEO DEMO")) setStatus("VIDEO CHARGE");
       }
       if (statusT > 0)
-        g.text(56, 438, truncateText(status, 42), colors::yellow, 2);
+        g.text(56, 484, truncateText(status, 42), colors::yellow, 2);
       g.text(400, 130, "JEUX RECENTS", theme().discret, 2);
       for (size_t i = 0; i < recents.size() && i < 6; i++) {
         Recent r = recents[i];
@@ -358,34 +365,6 @@ int main() {
         }
       }
 
-      // Carte de droite : presentation lisse, sans grille ni pixel art.
-      roundRect(g, 434, 148, 490, 358, 22, rgb(0, 0, 0, 70));
-      roundRect(g, 430, 138, 490, 358, 22, rgb(54, 64, 98));
-      roundRect(g, 431, 139, 488, 356, 21, rgb(26, 31, 49));
-      g.text(456, 158, "SALON DE JEU", theme().texte, 2);
-      roundRect(g, 814, 156, 78, 28, 14, rgb(48, 62, 104));
-      g.textCentered(853, 163, "GPX", rgb(174, 200, 255), 2);
-
-      // Ecran d'apercu arrondi avec bouton lecture vectoriel.
-      roundRect(g, 456, 198, 438, 172, 14, rgb(10, 14, 26));
-      roundRect(g, 460, 202, 430, 164, 11, rgb(18, 26, 50));
-      g.canvas()->circleAA(675.f, 284.f, 82.f, rgb(82, 128, 240, 20));
-      g.canvas()->circleAA(675.f, 284.f, 52.f, rgb(98, 152, 255, 42));
-      g.canvas()->circleAA(675.f, 284.f, 34.f, rgb(98, 152, 255));
-      g.canvas()->circleAA(675.f, 280.f, 26.f, rgb(255, 255, 255, 26));
-      const float play[] = {668.f, 270.f, 668.f, 298.f, 690.f, 284.f};
-      g.canvas()->polygonAA(play, 3, rgb(255, 255, 255));
-
-      g.textCentered(675, 390, "APPUYEZ SUR CHARGER UN JEU", theme().discret, 2);
-      const Color dots[3] = {theme().accent, rgb(250, 214, 72), rgb(92, 220, 232)};
-      const char* acts[3] = {"A : TIRER", "B : DASH", "Z : CHOC"};
-      float ax[3] = {468.f, 616.f, 764.f};
-      for (int i = 0; i < 3; ++i) {
-        g.canvas()->circleAA(ax[i] + 5.f, 429.f, 5.f, dots[i]);
-        g.text(ax[i] + 18.f, 422, acts[i], theme().texte, 2);
-      }
-      g.textCentered(675, 456, "JOYSTICK POUR DEPLACER", theme().discret, 2);
-      g.textCentered(675, 478, "SAUVEGARDE AUTOMATIQUE", rgb(112, 122, 150), 1);
     } else {
       // ------------------------------------------------------- EMULATION
       uint32_t mask = 0;
@@ -500,7 +479,10 @@ int main() {
 
     imguiRender(g);
 
-    if (loaded && !showSettings && settings.showPad && !isVideo && !vm.exited && vm.err.empty()) {
+    if (inRace) {
+      g.touchPad(true);
+      g.touchControls(false);
+    } else if (loaded && !showSettings && settings.showPad && !isVideo && !vm.exited && vm.err.empty()) {
       g.touchPad(true);
       g.touchControls(false);
     } else {

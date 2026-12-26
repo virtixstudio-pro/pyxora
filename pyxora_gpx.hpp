@@ -8,7 +8,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -285,30 +284,28 @@ inline void drawFrameBuffer(const uint32_t* buf, pyx::Canvas& cv, int ox, int oy
         }
       return;
     }
-    auto sample = [&](int x, int y) -> uint32_t {
-      x = std::clamp(x, 0, GW - 1); y = std::clamp(y, 0, GH - 1);
-      return buf[size_t(y * GW + x)];
-    };
-    for (int dy = 0; dy < GH * scale; ++dy) {
-      float fy = (float(dy) + 0.5f) / float(scale) - 0.5f;
-      int y0 = int(std::floor(fy)); float ty = fy - y0;
+    static int ps = 0; static int X0[4096], XW[4096];
+    if (ps != scale) { ps = scale;
       for (int dx = 0; dx < GW * scale; ++dx) {
         float fx = (float(dx) + 0.5f) / float(scale) - 0.5f;
-        int x0 = int(std::floor(fx)); float tx = fx - x0;
-        uint32_t p00 = sample(x0, y0), p10 = sample(x0 + 1, y0), p01 = sample(x0, y0 + 1), p11 = sample(x0 + 1, y0 + 1);
-        auto ch = [&](int sh) {
-          float a = float((p00 >> sh) & 255), b = float((p10 >> sh) & 255);
-          float c = float((p01 >> sh) & 255), d = float((p11 >> sh) & 255);
-          return int((a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty + 0.5f);
-        };
-        int rr = ch(16), gg = ch(8), bb = ch(0);
-        if (scanlines && (dy % scale) == scale - 1) { rr = rr * 3 / 4; gg = gg * 3 / 4; bb = bb * 3 / 4; }
-        int px = ox + dx, py = oy + dy;
-        if (px >= 0 && px < cv.w() && py >= 0 && py < cv.h())
-          cv.put(px, py, 0xFF000000u | (uint32_t(rr) << 16) | (uint32_t(gg) << 8) | uint32_t(bb));
+        int x0 = int(std::floor(fx)); X0[dx] = x0; XW[dx] = int((fx - x0) * 256); } }
+    for (int dy = 0; dy < GH * scale; ++dy) {
+      int py = oy + dy; if (py < 0 || py >= cv.h()) continue;
+      float fy = (float(dy) + 0.5f) / float(scale) - 0.5f;
+      int y0 = int(std::floor(fy)), ty = int((fy - y0) * 256);
+      const uint32_t* ra = buf + std::clamp(y0, 0, GH - 1) * GW;
+      const uint32_t* rb = buf + std::clamp(y0 + 1, 0, GH - 1) * GW;
+      bool dark = scanlines && (dy % scale) == scale - 1;
+      for (int dx = 0; dx < GW * scale; ++dx) {
+        int px = ox + dx; if (px < 0 || px >= cv.w()) continue;
+        int xa = std::clamp(X0[dx], 0, GW - 1), xb = std::clamp(X0[dx] + 1, 0, GW - 1), tx = XW[dx];
+        uint32_t a = ra[xa], b = ra[xb], c = rb[xa], d = rb[xb];
+        auto L = [&](int sh) { int t = int((a >> sh) & 255) * (256 - tx) + int((b >> sh) & 255) * tx;
+          int u = int((c >> sh) & 255) * (256 - tx) + int((d >> sh) & 255) * tx;
+          int v = (t * (256 - ty) + u * ty) >> 16; return dark ? v * 3 / 4 : v; };
+        cv.put(px, py, 0xFF000000u | (uint32_t(L(16)) << 16) | (uint32_t(L(8)) << 8) | uint32_t(L(0)));
       }
     }
-
 }
 struct Vm {
   std::vector<uint8_t> mem;
@@ -327,7 +324,6 @@ struct Vm {
   std::string err;
   uint32_t errAddr = 0;
   uint32_t input = 0;
-  std::string savePath;  // fichier de sauvegarde du jeu en cours (vide = aucune)
 
   Vm() : mem(MEMSZ, 0), fb(size_t(GW * GH), 0xFF000000u) {}
   void reset() {
@@ -405,72 +401,6 @@ struct Vm {
     for (int j = y0; j < y1; ++j)
       for (int i = x0; i < x1; ++i) fb[size_t(j * GW + i)] = 0xFF000000u | col;
   }
-  // ---- GPU virtuel : primitives natives (syscalls 11 a 14) ----
-  static int clampc(int v) { return std::max(-4096, std::min(4096, v)); }
-  uint32_t curRgb() const { return (uint32_t(cr) << 16) | (uint32_t(cg) << 8) | cb; }
-  void drawLine(int x0, int y0, int x1, int y1) {
-    x0 = clampc(x0); y0 = clampc(y0); x1 = clampc(x1); y1 = clampc(y1);
-    const uint32_t col = curRgb();
-    int dx = std::abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
-    int dy = -std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
-    int err = dx + dy;
-    for (;;) {
-      setPx(x0, y0, col);
-      if (x0 == x1 && y0 == y1) break;
-      int e2 = 2 * err;
-      if (e2 >= dy) { err += dy; x0 += sx; }
-      if (e2 <= dx) { err += dx; y0 += sy; }
-    }
-  }
-  void fillTri(int x0, int y0, int x1, int y1, int x2, int y2) {
-    x0 = clampc(x0); y0 = clampc(y0); x1 = clampc(x1); y1 = clampc(y1);
-    x2 = clampc(x2); y2 = clampc(y2);
-    int minX = std::max(0, std::min({x0, x1, x2})), maxX = std::min(GW - 1, std::max({x0, x1, x2}));
-    int minY = std::max(0, std::min({y0, y1, y2})), maxY = std::min(GH - 1, std::max({y0, y1, y2}));
-    if (minX > maxX || minY > maxY) return;
-    auto edge = [](int ax, int ay, int bx, int by, int px, int py) -> int64_t {
-      return int64_t(bx - ax) * (py - ay) - int64_t(by - ay) * (px - ax);
-    };
-    const int64_t area = edge(x0, y0, x1, y1, x2, y2);
-    if (area == 0) return;
-    const uint32_t col = 0xFF000000u | curRgb();
-    for (int y = minY; y <= maxY; ++y)
-      for (int x = minX; x <= maxX; ++x) {
-        int64_t w0 = edge(x1, y1, x2, y2, x, y), w1 = edge(x2, y2, x0, y0, x, y),
-                w2 = edge(x0, y0, x1, y1, x, y);
-        bool in = area > 0 ? (w0 >= 0 && w1 >= 0 && w2 >= 0) : (w0 <= 0 && w1 <= 0 && w2 <= 0);
-        if (in) fb[size_t(y * GW + x)] = col;
-      }
-  }
-  void fillCircle(int cx, int cy, int rad) {
-    cx = clampc(cx); cy = clampc(cy); rad = std::max(0, std::min(rad, 512));
-    for (int dy = -rad; dy <= rad; ++dy) {
-      int hw = int(std::sqrt(double(rad * rad - dy * dy)));
-      fillRect(cx - hw, cy + dy, 2 * hw + 1, 1);
-    }
-  }
-  // Sprite : u16 largeur, u16 hauteur, puis largeur*hauteur octets RGB332 (0 = transparent).
-  // flags : bit 0 = miroir horizontal, bits 8-11 = echelle (0 ou 1 = x1, jusqu'a 15).
-  void drawSprite(uint32_t a, int x, int y, uint32_t flags) {
-    if (!inRange(a, 4)) { fail("sprite hors memoire", a); return; }
-    uint32_t w = mem[a] | (uint32_t(mem[a + 1]) << 8), h = mem[a + 2] | (uint32_t(mem[a + 3]) << 8);
-    if (w == 0 || h == 0 || w > 320 || h > 180 || !inRange(a + 4, w * h)) {
-      fail("sprite invalide", a);
-      return;
-    }
-    int sc = int((flags >> 8) & 15);
-    if (sc == 0) sc = 1;
-    const bool flip = (flags & 1) != 0;
-    for (uint32_t j = 0; j < h; ++j)
-      for (uint32_t i = 0; i < w; ++i) {
-        uint8_t c = mem[a + 4 + j * w + (flip ? w - 1 - i : i)];
-        if (c == 0) continue;
-        uint32_t col = (uint32_t((c >> 5) * 255 / 7) << 16) |
-                       (uint32_t(((c >> 2) & 7) * 255 / 7) << 8) | uint32_t((c & 3) * 255 / 3);
-        for (int dy = 0; dy < sc; ++dy)
-          for (int dx = 0; dx < sc; ++dx) setPx(x + int(i) * sc + dx, y + int(j) * sc + dy, col);
-      }
-  }
   void syscall() {
     switch (r[2]) {
       case 1: cr = uint8_t(r[4]); cg = uint8_t(r[5]); cb = uint8_t(r[6]); break;
@@ -483,37 +413,6 @@ struct Vm {
         break;
       }
       case 7: break;
-      case 11: drawLine(int(r[4]), int(r[5]), int(r[6]), int(r[7])); break;
-      case 12: {  // triangle plein : r4 = adresse de 6 int32 (x0 y0 x1 y1 x2 y2)
-        uint32_t a = r[4];
-        if (!inRange(a, 24)) { fail("triangle hors memoire", a); break; }
-        int32_t v[6];
-        std::memcpy(v, &mem[a], 24);
-        fillTri(v[0], v[1], v[2], v[3], v[4], v[5]);
-        break;
-      }
-      case 13: drawSprite(r[4], int(r[5]), int(r[6]), r[7]); break;
-      case 14: fillCircle(int(r[4]), int(r[5]), int(r[6])); break;
-      case 20: {  // charge la sauvegarde : r4 adresse, r5 taille (4096 max) -> r2 octets lus
-        uint32_t a = r[4], n = std::min<uint32_t>(r[5], 4096);
-        r[2] = 0;
-        if (savePath.empty() || n == 0 || !inRange(a, n)) break;
-        if (FILE* f = std::fopen(savePath.c_str(), "rb")) {
-          r[2] = uint32_t(std::fread(&mem[a], 1, n, f));
-          std::fclose(f);
-        }
-        break;
-      }
-      case 21: {  // ecrit la sauvegarde : r4 adresse, r5 taille (4096 max) -> r2 = 1 si ok
-        uint32_t a = r[4], n = std::min<uint32_t>(r[5], 4096);
-        r[2] = 0;
-        if (savePath.empty() || n == 0 || !inRange(a, n)) break;
-        if (FILE* f = std::fopen(savePath.c_str(), "wb")) {
-          r[2] = std::fwrite(&mem[a], 1, n, f) == n ? 1u : 0u;
-          std::fclose(f);
-        }
-        break;
-      }
       case 10: exited = true; break;
       default: fail("appel systeme inconnu", r[2]); break;
     }

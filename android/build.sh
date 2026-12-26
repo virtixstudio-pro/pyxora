@@ -47,7 +47,7 @@ fi
 }
 
 JH=$PREFIX/include
-clang++ -std=c++17 -O2 -fPIC -shared -I.. \
+clang++ -std=c++17 -O3 -fPIC -shared -I.. \
   -idirafter "$JH" -idirafter "$JH/linux" \
   -DGPX_JNI_CLASS="$JNI_CLASS" \
   -Dmain=pyxora_main platform_android.cpp "${GAME:-../editor.cpp}" \
