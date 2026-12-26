@@ -58,6 +58,7 @@ struct Editor25 {
   float statusT = 0;
   std::vector<g25::Scene> undo;
   g25::View25 view;
+  float camYaw = 0, camZoom = 1;
   float anim = 0;
   bool strokeLeft = false, strokeRight = false;
 
@@ -168,9 +169,11 @@ struct Editor25 {
     bool validTool = (tool >= 0 && tool < TILE_KINDS) ||
                      (tool >= 6 && tool < 6 + OBJ_TYPES) || tool == ERASER;
     if (!validTool) tool = 0;
-    view = g25::viewInRect(scene, VIEW_X, VIEW_Y, VIEW_W, VIEW_H, 10.f);
+    view = g25::viewInRectEx(scene, VIEW_X, VIEW_Y, VIEW_W, VIEW_H, 10.f, camYaw, camZoom);
     const float mx = g.mouseX(), my = g.mouseY();
-    bool inView = mx >= VIEW_X && mx <= VIEW_X + VIEW_W && my >= VIEW_Y && my <= VIEW_Y + VIEW_H;
+    const float ctrlY = VIEW_Y + VIEW_H - 34;
+    bool inView = mx >= VIEW_X && mx <= VIEW_X + VIEW_W && my >= VIEW_Y && my <= VIEW_Y + VIEW_H &&
+                  !(my >= ctrlY);
     if (inView && g25::pickCell(scene, view, mx, my, hoverC, hoverR)) {
       // Case survolee.
     } else {
@@ -219,7 +222,28 @@ struct Editor25 {
       g.rect(186, 50 + i * 23, 520, 24, c);
     }
     g25::drawEditorScene(g, scene, view, anim, hoverC, hoverR);
-    g.textCentered(VIEW_X + VIEW_W * 0.5f, 516, "CLIC: PEINDRE  DROIT: EFFACER", rgb(150, 158, 178), 1);
+    // Controles camera 3D en bas du viewport.
+    g.rect(VIEW_X, ctrlY, VIEW_W, 34, rgb(10, 13, 22));
+    g.rect(VIEW_X, ctrlY, VIEW_W, 1, rgb(56, 72, 110));
+    const float by = ctrlY + 4;
+    if (button(g, "ROT-", VIEW_X + 6, by, 54, 26)) {
+      camYaw -= 1.5707963f;
+      if (camYaw < 0) camYaw += 6.2831853f;
+      setStatus("VUE TOURNEE", 1.2f);
+    }
+    if (button(g, "ROT+", VIEW_X + 64, by, 54, 26)) {
+      camYaw += 1.5707963f;
+      if (camYaw >= 6.2831853f) camYaw -= 6.2831853f;
+      setStatus("VUE TOURNEE", 1.2f);
+    }
+    if (button(g, "Z-", VIEW_X + 122, by, 38, 26)) camZoom = std::max(0.6f, camZoom - 0.15f);
+    if (button(g, "Z+", VIEW_X + 164, by, 38, 26)) camZoom = std::min(2.0f, camZoom + 0.15f);
+    if (button(g, "VUE", VIEW_X + 206, by, 54, 26)) { camYaw = 0; camZoom = 1; setStatus("VUE STANDARD", 1.2f); }
+    int deg = int(std::lround(camYaw * 57.2957795f)) % 360;
+    g.text(VIEW_X + 270, by + 7, "3D " + std::to_string(deg) + " DEG  ZOOM " +
+                                     std::to_string(int(camZoom * 100)) + "%",
+           rgb(170, 188, 224), 1);
+    g.text(VIEW_X + 270, by + 19, "CLIC: PEINDRE  DROIT: EFFACER", rgb(120, 132, 162), 1);
     if (statusT > 0) g.text(196, 58, status, colors::yellow, 2);
 
     // -------------------------------------------------------- panneau tuiles

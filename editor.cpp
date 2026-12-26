@@ -10,6 +10,7 @@
 
 #include "pyxora_editor25.hpp"
 #include "pyxora_export.hpp"
+#include "pyxora_gpx25_export.hpp"
 #include "pyxora_ui.hpp"
 
 using namespace pyx;
@@ -98,28 +99,20 @@ void drawAsset(Pyxora& g, const Asset& a, float x, float y, int sc) {
 }
 
 void section(Pyxora& g, float x, float y, float w, float h, const std::string& title) {
-  roundRect(g, x + 3, y + 5, w, h, 12, rgb(5, 6, 9));
-  roundRect(g, x, y, w, h, 12, theme().panneau);
+  roundRect(g, x + 3, y + 6, w, h, 14, rgb(0, 0, 0, 65));
+  roundRect(g, x, y, w, h, 14, rgb(50, 58, 86));
+  roundRect(g, x + 1, y + 1, w - 2, h - 2, 13, theme().panneau);
   g.text(x + 16, y + 10, title, theme().texte, 2);
 }
 
 // Indicateur de focus volume ; renvoie true si l'élément est sélectionné par le curseur.
 bool focusable(Pyxora& g, const Rect& r, bool selected, bool small = false) {
   bool vol = enFocus(g);
-  if (selected) {
-    Color c = theme().texte;
-    g.rect(r.x - 2, r.y - 2, r.w + 4, 2, c);
-    g.rect(r.x - 2, r.y + r.h, r.w + 4, 2, c);
-    g.rect(r.x - 2, r.y - 2, 2, r.h + 4, c);
-    g.rect(r.x + r.w, r.y - 2, 2, r.h + 4, c);
-  }
+  if (selected)
+    g.canvas()->roundRectStrokeAA(r.x - 2, r.y - 2, r.w + 4, r.h + 4, 9, 2.f, theme().texte);
   if (vol) {
-    Color c = theme().accent;
-    int b = selected ? 4 : 2;
-    g.rect(r.x - b, r.y - b, r.w + 2 * b, 2, c);
-    g.rect(r.x - b, r.y + r.h + b - 2, r.w + 2 * b, 2, c);
-    g.rect(r.x - b, r.y - b, 2, r.h + 2 * b, c);
-    g.rect(r.x + r.w + b - 2, r.y - b, 2, r.h + 2 * b, c);
+    float b = selected ? 4.f : 2.f;
+    g.canvas()->roundRectStrokeAA(r.x - b, r.y - b, r.w + 2 * b, r.h + 2 * b, 10, 2.f, theme().accent);
     fleche(g, r.x + r.w - (small ? 10.f : 14.f), r.y + r.h - 16);
   }
   return vol;
@@ -266,7 +259,7 @@ int main() {
   return g.run([&](Pyxora& g) {
     const float mx = g.mouseX(), my = g.mouseY();
     const float dt = g.dt();
-    g.clear(theme().fond);
+    vgradient(g, 0, 0, W, H, rgb(16, 19, 33), rgb(9, 11, 20));
 
     if (sel < 0 || sel >= int(assets.size())) sel = 0;
     if (objSel >= int(objs.size())) objSel = int(objs.size()) - 1;
@@ -307,34 +300,35 @@ int main() {
     };
 
     // ---------------------------------------------------------- barre du haut
-    g.rect(0, 0, W, TOP, rgb(16, 18, 26));
-    g.rect(0, TOP - 1, W, 1, rgb(40, 44, 60));
-    g.text(14, 12, "PYXORA STUDIO", theme().texte, 2);
+    vgradient(g, 0, 0, W, TOP, rgb(24, 28, 46), rgb(16, 19, 32));
+    g.rect(0, TOP - 1, W, 1, rgb(58, 68, 100));
+    g.canvas()->circleAA(8.f, 19.f, 5.f, theme().accent);
+    g.text(22, 12, "PYXORA STUDIO", theme().texte, 2);
 
     if (mode != 2 && mode != 4) {
-      if (button(g, "SPRITES", 172, 4, 86, 30)) { mode = 0; ed.strokeLeft = ed.strokeRight = false; }
-      if (button(g, "SCENE", 260, 4, 70, 30)) mode = 1;
-      if (button(g, "2.5D", 332, 4, 62, 30)) mode = 3;
+      if (button(g, "SPRITES", 200, 4, 82, 30)) { mode = 0; ed.strokeLeft = ed.strokeRight = false; }
+      if (button(g, "SCENE", 288, 4, 66, 30)) mode = 1;
+      if (button(g, "3D", 360, 4, 54, 30)) mode = 3;
       if (mode == 3) {
-        if (button(g, "JOUER", 400, 4, 64, 30)) {
+        if (button(g, "JOUER", 420, 4, 64, 30)) {
           game25.reset(ed.scene);
           mode = 4;
         }
-        if (button(g, "SAUVER", 470, 4, 74, 30)) {
+        if (button(g, "SAUVER", 490, 4, 74, 30)) {
           if (g.writeText(g.dataPath("project25.gpx25"), g25::serialize(ed.scene))) ed.setStatus("SAUVE!");
           else ed.setStatus("ERREUR SAUVE", 3.f);
         }
-        if (button(g, "CHARGER", 550, 4, 90, 30)) {
+        if (button(g, "CHARGER", 570, 4, 88, 30)) {
           std::string text = g.readText(g.dataPath("project25.gpx25"));
           g25::Scene loaded;
           if (!text.empty() && g25::parse(text, loaded)) { ed.setScene(loaded); ed.setStatus("CHARGE!"); }
           else ed.setStatus("AUCUN PROJET 25", 3.f);
         }
-        if (button(g, "EXPORT", 646, 4, 78, 30)) {
+        if (button(g, "EXPORT", 664, 4, 76, 30)) {
           if (g.writeExportText("niveau.gpx25", g25::serialize(ed.scene))) ed.setStatus("GPX25 EXPORTE", 3.f);
           else ed.setStatus("ERREUR EXPORT", 3.f);
         }
-        if (button(g, "IMPORT", 730, 4, 78, 30)) {
+        if (button(g, "IMPORT", 746, 4, 80, 30)) {
           if (g.requestImport()) {
             importPending = true;
             ed.setStatus("CHOISIR UN FICHIER", 5.f);
@@ -345,8 +339,20 @@ int main() {
             else ed.setStatus("IMPORT INDISPONIBLE", 3.f);
           }
         }
+        if (button(g, "EXPORT GPX", 832, 4, 120, 30)) {
+          std::vector<uint8_t> gpxBytes;
+          std::string why;
+          if (g25::exportGpxGame(ed.scene, gpxBytes, &why)) {
+            bool ok1 = g.writeExport("export.gpxg", gpxBytes);
+            bool ok2 = g.writeExport("export.xv", g25::wrapXv(gpxBytes));
+            if (ok1 && ok2) ed.setStatus("JEU GPX EXPORTE", 3.f);
+            else ed.setStatus("ERREUR EXPORT", 3.f);
+          } else {
+            ed.setStatus("EXPORT: " + why, 3.f);
+          }
+        }
       } else {
-        if (button(g, "JOUER", 400, 4, 64, 30)) {
+        if (button(g, "JOUER", 420, 4, 64, 30)) {
           int p = -1;
           for (size_t i = 0; i < objs.size(); ++i)
             if (objs[i].s == 0) { p = int(i); break; }
@@ -366,11 +372,11 @@ int main() {
             mode = 2;
           }
         }
-        if (button(g, "SAUVER", 470, 4, 74, 30)) {
+        if (button(g, "SAUVER", 490, 4, 74, 30)) {
           if (saveProject(g, assets, objs)) setStatus("SAUVE!");
           else setStatus("ERREUR SAUVE");
         }
-        if (button(g, "CHARGER", 550, 4, 90, 30)) {
+        if (button(g, "CHARGER", 570, 4, 88, 30)) {
           std::vector<Asset> na;
           std::vector<Obj> no;
           if (loadProject(g, na, no)) {
@@ -387,19 +393,19 @@ int main() {
             setStatus("AUCUN PROJET");
           }
         }
-        if (button(g, "GPX", 646, 4, 50, 30)) {
+        if (button(g, "GPX", 664, 4, 52, 30)) {
           std::vector<uint8_t> data = pyx::exp::exportGpx(serialize(assets, objs));
           if (data.empty()) setStatus("PROJET SANS JOUEUR", 3);
           else if (g.writeExport("export.gpxg", data)) setStatus("GPX EXPORTE");
           else setStatus("ERREUR EXPORT", 3);
         }
-        if (button(g, "PSP", 702, 4, 50, 30)) {
+        if (button(g, "PSP", 722, 4, 52, 30)) {
           std::vector<uint8_t> data = pyx::exp::exportPbp(serialize(assets, objs));
           if (data.empty()) setStatus("PROJET SANS JOUEUR", 3);
           else if (g.writeExport("EBOOT.PBP", data)) setStatus("PSP EXPORTE");
           else setStatus("ERREUR EXPORT", 3);
         }
-        if (button(g, "APK", 758, 4, 50, 30)) {
+        if (button(g, "APK", 780, 4, 52, 30)) {
           std::string text = serialize(assets, objs);
           pyx::exp::Project check;
           if (!pyx::exp::parseProject(text, check)) {
@@ -412,7 +418,7 @@ int main() {
             else setStatus("ERREUR EXPORT", 3);
           }
         }
-        if (statusT > 0) g.text(814, 13, status, colors::yellow, 1);
+        if (statusT > 0) g.text(840, 13, status, colors::yellow, 1);
       }
     } else if (mode == 2) {
       if (button(g, "STOP", 400, 4, 64, 30)) {
@@ -480,9 +486,10 @@ int main() {
         Color col;
         bool has = artColor(PAL[i], col);
         bool hov = sw.contains(mx, my);
-        g.rect(sw, has ? col : rgb(60, 60, 74));
+        roundRect(g, sw.x, sw.y, sw.w, sw.h, 8, has ? col : rgb(60, 60, 74));
+        if (has) g.canvas()->roundRectStrokeAA(sw.x, sw.y, sw.w, sw.h, 8, 1.5f, rgb(255, 255, 255, 45));
         if (!has) g.text(sw.x + 10, sw.y + 10, "X", theme().texte, 2);
-        if (hov && !has) g.rect(sw, rgb(255, 255, 255, 35));
+        if (hov && !has) roundRect(g, sw.x, sw.y, sw.w, sw.h, 8, rgb(255, 255, 255, 35));
         bool vol = focusable(g, sw, i == color, true);
         if ((hov && g.click()) || (vol && focus().valide)) color = i;
       }
@@ -604,7 +611,8 @@ int main() {
         if (idx >= int(objs.size())) break;
         Rect rr{728, float(76 + r * 18), 216, 16};
         bool hov = rr.contains(mx, my);
-        g.rect(rr, idx == objSel ? theme().accent : hov ? rgb(44, 48, 68) : rgb(33, 36, 51));
+        roundRect(g, rr.x, rr.y, rr.w, rr.h, 8,
+                  idx == objSel ? rgb(76, 120, 232) : hov ? rgb(50, 57, 84) : rgb(37, 42, 62));
         std::string lab = std::to_string(idx + 1) + " " + spriteName(assets, objs[size_t(idx)].s);
         g.text(rr.x + 6, rr.y + 1, lab, theme().texte, 2);
         bool vol = focusable(g, rr, idx == objSel);
@@ -709,19 +717,15 @@ int main() {
       fx.update(dt);
       g.draw(fx);
       if (won) {
-        g.rect(PLAYX + 176, PLAYY + 126, 160, 84, rgb(10, 11, 16, 225));
-        g.text(PLAYX + 211, PLAYY + 140, "GAGNE", colors::yellow, 3);
-        g.text(PLAYX + 204, PLAYY + 180, "STOP POUR MODIFIER", theme().texte, 1);
+        roundRect(g, PLAYX + 160, PLAYY + 118, 168, 92, 14, rgb(10, 12, 22, 232));
+        g.textCentered(PLAYX + 256, PLAYY + 132, "GAGNE", colors::yellow, 3);
+        g.textCentered(PLAYX + 256, PLAYY + 174, "STOP POUR MODIFIER", theme().texte, 1);
       }
     }
 
     // -------------------------------------------------------- jeu 2.5D
     if (mode == 4) {
-      for (int i = 0; i < 18; ++i) {
-        float t = float(i) / 17.f;
-        Color c{uint8_t(34 - 20 * t), uint8_t(46 - 28 * t), uint8_t(74 - 44 * t), 255};
-        g.rect(0, 38 + i * 28, W, 29, c);
-      }
+      vgradient(g, 0, 38, W, H - 38, rgb(34, 46, 74), rgb(14, 18, 30));
       if (!game25.won && !game25.lost) {
         game25.update(dt, g.axisX(), g.axisY(), g.actionPressed(0), g.actionPressed(1), g.actionPressed(2));
       }

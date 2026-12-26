@@ -21,7 +21,7 @@ struct Settings {
   bool padLeft = false;   // gaucher : joystick a droite
   int speed = 1;          // frames executees par tick (1 a 3)
   bool scanlines = false;
-  bool smooth = false;    // lissage de l'image 320x180
+  bool smooth = true;     // lissage de l'image 320x180 (rendu non pixelise)
   bool showPad = true;    // pad virtuel pendant le jeu
 
   void sanitize() {

@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 VIRTIX STUDIO. Tous droits reserves.
+# gpxcc : compile un ou plusieurs fichiers C en jeu GPXG (MIPS32, VM GPX).
+# Sorties : .gpxg, et avec --pack aussi .xv et .zip (stocke + deflate).
+import argparse, os, struct, subprocess, sys, zipfile, shutil, tempfile
+
+BASE = 0x1000
+# Instructions implementees par la VM GPX Game (noyau + extensions MIPS32 utiles au C).
+ALLOWED_R = {0x00,0x02,0x03,0x04,0x06,0x07,0x08,0x09,0x0A,0x0B,0x0C,0x0D,0x0F,
+             0x10,0x11,0x12,0x13,0x18,0x19,0x1A,0x1B,
+             0x21,0x23,0x24,0x25,0x26,0x27,0x2A,0x2B,0x34}
+ALLOWED_OP = {1,2,3,4,5,6,7,9,10,11,12,13,14,15,0x1C,0x1F,0x20,0x21,0x23,0x24,0x25,0x28,0x29,0x2A,0x2B,0x2E}
+ALLOWED_REGIMM = {0,1,0x10,0x11}
+ALLOWED_S2 = {0,1,2,4,5,0x20,0x21}
+ALLOWED_S3 = {0,4,0x20}
+
+def elf_text_range(elf):
+    d = open(elf, 'rb').read()
+    if d[:4] != b'\x7fELF' or d[4] != 1:
+        raise RuntimeError('ELF32 attendu')
+    shoff = struct.unpack_from('<I', d, 0x20)[0]
+    shentsize, shnum, shstrndx = struct.unpack_from('<HHH', d, 0x2E)
+    secs = []
+    for i in range(shnum):
+        off = shoff + i * shentsize
+        name, typ, flags, addr, offset, size = struct.unpack_from('<IIIIII', d, off)
+        secs.append((name, typ, flags, addr, offset, size))
+    lo, hi = None, None
+    for name, typ, flags, addr, offset, size in secs:
+        if (flags & 4) and typ == 1:  # SHF_EXECINSTR + PROGBITS
+            a, b = addr, addr + size
+            lo = a if lo is None else min(lo, a)
+            hi = b if hi is None else max(hi, b)
+    if lo is None: return 0, 0
+    return lo, hi
+
+def check_code(elf, code):
+    t0, t1 = elf_text_range(elf)
+    bad = []
+    i0 = (t0 - BASE) // 4
+    n = (t1 - t0) // 4
+    for i in range(i0, i0 + n):
+        w = struct.unpack_from('<I', code, i*4)[0]
+        op = w >> 26
+        fn = w & 63
+        if op == 0:
+            if fn not in ALLOWED_R:
+                bad.append((BASE + i*4, w, 'SPECIAL fn=0x%02X' % fn))
+        elif op == 1:
+            rt = (w >> 16) & 31
+            if rt not in ALLOWED_REGIMM: bad.append((BASE + i*4, w, 'REGIMM rt=0x%X' % rt))
+        elif op == 0x1C:
+            if fn not in ALLOWED_S2: bad.append((BASE + i*4, w, 'SPECIAL2 fn=0x%02X' % fn))
+        elif op == 0x1F:
+            if fn not in ALLOWED_S3: bad.append((BASE + i*4, w, 'SPECIAL3 fn=0x%02X' % fn))
+        elif op not in ALLOWED_OP:
+            bad.append((BASE + i*4, w, 'OP=0x%02X' % op))
+    return bad
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('src', nargs='+')
+    ap.add_argument('-o', '--out', required=True, help='sortie .gpxg')
+    ap.add_argument('--pack', action='store_true', help='genere aussi .xv et .zip')
+    ap.add_argument('-I', '--include', action='append', default=[])
+    ap.add_argument('--keep', action='store_true')
+    a = ap.parse_args()
+    out = a.out
+    stem = os.path.splitext(out)[0]
+    here = os.path.dirname(os.path.abspath(__file__))
+    inc = ['-I' + here] + ['-I' + p for p in a.include]
+    clang = os.environ.get('GPX_CLANG', 'clang')
+    ld = os.environ.get('GPX_LD', 'ld.lld')
+    objcopy = os.environ.get('GPX_OBJCOPY', 'llvm-objcopy')
+    tmp = tempfile.mkdtemp(prefix='gpxcc_')
+    objs = []
+    for f in a.src:
+        o = os.path.join(tmp, os.path.basename(f) + '.o')
+        cmd = [clang, '--target=mipsel-unknown-none', '-march=mips32', '-mabi=32',
+               '-mno-abicalls', '-fno-pic', '-G0', '-fno-builtin', '-ffreestanding',
+               '-nostdlib', '-fno-stack-protector', '-fno-asynchronous-unwind-tables',
+               '-fno-unwind-tables', '-O2', '-w', '-c', f, '-o', o] + inc
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode:
+            sys.stderr.write(r.stderr); sys.exit(1)
+        objs.append(o)
+    elf = os.path.join(tmp, 'game.elf')
+    binp = os.path.join(tmp, 'game.bin')
+    r = subprocess.run([ld, '-m', 'elf32ltsmip', '-T', os.path.join(here, 'gpx.ld'),
+                        '--entry=_start', '-o', elf] + objs, capture_output=True, text=True)
+    if r.returncode:
+        sys.stderr.write(r.stderr); sys.exit(1)
+    r = subprocess.run([objcopy, '-O', 'binary', elf, binp], capture_output=True, text=True)
+    if r.returncode:
+        sys.stderr.write(r.stderr); sys.exit(1)
+    code = open(binp, 'rb').read()
+    bad = check_code(elf, code)
+    if bad:
+        for addr, w, why in bad[:12]:
+            sys.stderr.write('INSTRUCTION NON GEREE 0x%04X: %08X (%s)\n' % (addr, w, why))
+        sys.stderr.write('%d instructions non gerees : evitez *, /, %% et les appels indirects.\n' % len(bad))
+        sys.exit(2)
+    if len(code) % 4: code += b'\0' * (4 - len(code) % 4)
+    if len(code) > (768 * 1024):
+        sys.stderr.write('code trop volumineux\n'); sys.exit(1)
+    gpxg = b'GPXG' + struct.pack('<HII', 2, BASE, len(code)) + code
+    print('format GPXG v2 (delais de branchement + extensions MIPS32)')
+    open(out, 'wb').write(gpxg)
+    if a.pack:
+        xv = b'XVG1' + struct.pack('<I', len(gpxg)) + gpxg
+        open(stem + '.xv', 'wb').write(xv)
+        with zipfile.ZipFile(stem + '.zip', 'w', zipfile.ZIP_DEFLATED) as z:
+            z.writestr(os.path.basename(stem) + '.gpxg', gpxg)
+    if not a.keep: shutil.rmtree(tmp, ignore_errors=True)
+    print('OK %s : %d octets code, entree 0x%04X' % (out, len(code), BASE))
+
+if __name__ == '__main__':
+    main()

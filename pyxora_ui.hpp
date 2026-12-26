@@ -7,18 +7,26 @@ namespace pyx {
 
 struct Theme { Color fond, panneau, creux, accent, texte, discret; };
 inline Theme& theme() {
-  static Theme t{rgb(10, 11, 16), rgb(30, 33, 46), rgb(52, 57, 78), rgb(96, 148, 255), rgb(236, 239, 246), rgb(140, 147, 168)};
+  static Theme t{rgb(11, 13, 22), rgb(27, 31, 46), rgb(45, 50, 72), rgb(98, 152, 255), rgb(238, 241, 249), rgb(146, 154, 180)};
   return t;
+}
+inline Color mixColor(Color a, Color b, float t) {
+  t = std::clamp(t, 0.f, 1.f);
+  return Color{uint8_t(a.r + (b.r - a.r) * t + 0.5f), uint8_t(a.g + (b.g - a.g) * t + 0.5f),
+               uint8_t(a.b + (b.b - a.b) * t + 0.5f), uint8_t(a.a + (b.a - a.a) * t + 0.5f)};
 }
 
 inline void roundRect(Pyxora& g, float x, float y, float w, float h, float r, Color c) {
-  r = std::min(r, std::min(w, h) / 2);
-  g.rect(x + r, y, w - 2 * r, h, c);
-  g.rect(x, y + r, w, h - 2 * r, c);
-  g.circle(x + r, y + r, r, c);
-  g.circle(x + w - r - 1, y + r, r, c);
-  g.circle(x + r, y + h - r - 1, r, c);
-  g.circle(x + w - r - 1, y + h - r - 1, r, c);
+  g.canvas()->roundRectAA(x, y, w, h, r, c);
+}
+
+// Degrade vertical lisse (fond d'application).
+inline void vgradient(Pyxora& g, float x, float y, float w, float h, Color top, Color bottom) {
+  int y0 = int(std::floor(y)), y1 = int(std::ceil(y + h));
+  for (int py = y0; py < y1; ++py) {
+    float t = h > 0.f ? std::clamp((float(py) + 0.5f - y) / h, 0.f, 1.f) : 0.f;
+    g.rect(x, float(py), w, 1.f, mixColor(top, bottom, t));
+  }
 }
 
 // ---------------------------------------------------------------- curseur volume
@@ -93,19 +101,26 @@ inline bool enFocus(Pyxora& g) {
   return g.volumeCursor() && f.shown && f.index == mon;
 }
 
-inline void fleche(Pyxora& g, float x, float y) {  // pointeur de souris
-  static const char* art[] = {
-      "k.........", "kk........", "kwk.......", "kwwk......",
-      "kwwwk.....", "kwwwwk....", "kwwwwwk...", "kwwwwwwk..",
-      "kwwwwwwwk.", "kwwwwwwwwk", "kwwwwwkkkk", "kwwkwwk...",
-      "kwk.kwwk..", "kk..kwwk..", "k....kwwk.", ".....kwwk.",
-      "......kk..",
+// Pointeur de souris vectoriel lisse (bord sombre + coeur clair).
+inline void fleche(Pyxora& g, float x, float y) {
+  static const float bord[] = {
+      0.f, 0.f, 0.f, 19.f, 4.5f, 14.6f, 7.6f, 21.f, 10.8f, 19.5f,
+      7.6f, 13.2f, 13.6f, 12.4f,
   };
-  for (int j = 0; j < 17; ++j)
-    for (int i = 0; art[j][i]; ++i) {
-      if (art[j][i] == 'k') g.rect(x + i, y + j, 1, 1, colors::black);
-      else if (art[j][i] == 'w') g.rect(x + i, y + j, 1, 1, colors::white);
-    }
+  static const float coeur[] = {
+      1.9f, 3.4f, 1.9f, 15.4f, 4.9f, 12.4f, 7.2f, 17.2f, 8.5f, 16.7f,
+      5.9f, 11.2f, 10.3f, 10.7f,
+  };
+  Canvas& cv = *g.canvas();
+  float b[14], c[14];
+  for (int i = 0; i < 14; i += 2) {
+    b[i] = x + bord[i] + 1.f; b[i + 1] = y + bord[i + 1] + 1.5f;
+    c[i] = x + coeur[i]; c[i + 1] = y + coeur[i + 1];
+  }
+  cv.polygonAA(b, 7, rgb(0, 0, 0, 90));
+  for (int i = 0; i < 14; i += 2) { b[i] = x + bord[i]; b[i + 1] = y + bord[i + 1]; }
+  cv.polygonAA(b, 7, rgb(14, 17, 28, 235));
+  cv.polygonAA(c, 7, rgb(248, 250, 255));
 }
 
 inline void cadre(Pyxora& g, float x, float y, float w, float h, float r) {
@@ -116,8 +131,9 @@ inline void cadre(Pyxora& g, float x, float y, float w, float h, float r) {
 // ---------------------------------------------------------------- elements
 inline void panel(Pyxora& g, float x, float y, float w, float h, const std::string& titre) {
   const Theme& t = theme();
-  roundRect(g, x + 4, y + 6, w, h, 18, rgb(5, 6, 9));
-  roundRect(g, x, y, w, h, 18, t.panneau);
+  roundRect(g, x + 4, y + 10, w, h, 18, rgb(0, 0, 0, 70));
+  roundRect(g, x, y, w, h, 18, rgb(52, 60, 88));
+  roundRect(g, x + 1, y + 1, w - 2, h - 2, 17, t.panneau);
   g.text(x + 20, y + 16, titre, t.texte, 3);
 }
 
@@ -127,8 +143,21 @@ inline bool button(Pyxora& g, const std::string& label, float x, float y, float 
   if (vol) cadre(g, x - 6, y - 6, w + 12, h + 12, 18);
   Rect r{x, y, w, h};
   bool sur = r.contains(g.mouseX(), g.mouseY());
-  roundRect(g, x, y, w, h, 14, ((sur && g.mouseDown()) || (vol && g.key(Key::VolUp))) ? t.accent : t.creux);
-  g.text(x + (w - 12.f * label.size()) / 2, y + h / 2 - 7, label, t.texte, 2);
+  bool down = (sur && g.mouseDown()) || (vol && g.key(Key::VolUp));
+  Canvas& cv = *g.canvas();
+  float rd = std::min(14.f, h * 0.45f);
+  if (!down) cv.roundRectAA(x, y + 2.5f, w, h, rd, rgb(0, 0, 0, 75));
+  Color base = down ? rgb(68, 114, 228) : (sur ? rgb(66, 78, 112) : t.creux);
+  Color edge = down ? rgb(150, 190, 255) : (sur ? rgb(108, 124, 164) : rgb(78, 88, 120));
+  cv.roundRectAA(x, y, w, h, rd, edge);
+  cv.roundRectAA(x + 1.f, y + 1.f, w - 2.f, h - 2.f, std::max(2.f, rd - 1.f), base);
+  if (!down)
+    cv.roundRectAA(x + 3.f, y + 1.5f, w - 6.f, std::min(9.f, h * 0.36f), std::max(2.f, rd - 2.f),
+                   rgb(255, 255, 255, 16));
+  const int sc = 2;
+  float tw = g.textWidth(label, sc);
+  g.text(x + (w - tw) * 0.5f, y + (h - 7.f * sc) * 0.5f + (down ? 1.f : 0.f), label,
+         down ? rgb(255, 255, 255) : t.texte, sc);
   if (vol) fleche(g, x + w - 26, y + h - 20);
   return (sur && g.click()) || (vol && focus().valide);
 }
@@ -140,8 +169,12 @@ inline bool toggle(Pyxora& g, const std::string& label, bool& v, float x, float 
   bool change = (Rect{x - 12, y - 8, w + 24, 48}.contains(g.mouseX(), g.mouseY()) && g.click()) || (vol && focus().valide);
   if (change) v = !v;
   g.text(x, y + 9, label, t.texte, 2);
+  roundRect(g, x + w - 65, y - 1, 66, 34, 17, v ? rgb(140, 178, 255) : rgb(74, 82, 108));
   roundRect(g, x + w - 64, y, 64, 32, 16, v ? t.accent : t.creux);
-  g.circle(v ? x + w - 16 : x + w - 48, y + 16, 12, t.texte);
+  Canvas& cv = *g.canvas();
+  float kx = v ? x + w - 16 : x + w - 48;
+  cv.circleAA(kx, y + 16, 12.5f, rgb(0, 0, 0, 70));
+  cv.circleAA(kx, y + 16, 12, t.texte);
   if (vol) fleche(g, x + w - 30, y + 20);
   return change;
 }
@@ -171,10 +204,13 @@ inline bool slider(Pyxora& g, const std::string& label, float& v, float lo, floa
   float p = (hi > lo) ? (v - lo) / (hi - lo) : 0.f;
   g.text(x, y, label, t.texte, 2);
   std::string val = std::to_string(int(v + 0.5f));
-  g.text(x + w - 12.f * val.size(), y, val, t.discret, 2);
-  roundRect(g, x, rail - 4, w, 8, 4, t.creux);
+  g.text(x + w - g.textWidth(val, 2), y, val, t.discret, 2);
+  roundRect(g, x, rail - 4, w, 8, 4, rgb(34, 38, 56));
+  roundRect(g, x + 1, rail - 3, w - 2, 6, 3, t.creux);
   if (p > 0) roundRect(g, x, rail - 4, std::max(8.f, w * p), 8, 4, t.accent);
-  g.circle(x + w * p, rail, (actif == &v || (vol && f.reglage)) ? 15 : 12, (vol && f.reglage) ? t.accent : t.texte);
+  float kr = (actif == &v || (vol && f.reglage)) ? 15.f : 12.f;
+  g.canvas()->circleAA(x + w * p, rail + 1.5f, kr, rgb(0, 0, 0, 70));
+  g.canvas()->circleAA(x + w * p, rail, kr, (vol && f.reglage) ? t.accent : t.texte);
   if (vol) fleche(g, x + w * p + 8, rail + 8);
   return change;
 }

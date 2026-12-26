@@ -46,6 +46,20 @@
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
+// Police vectorielle pour l'interface (texte lisse anti-aliase).
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#endif
+#define STBTT_STATIC
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "third_party/imgui/imstb_truetype.h"
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+#include "pyxora_font.hpp"
 
 namespace pyx {
 
@@ -145,6 +159,114 @@ class Canvas {
       int half = int(rx * std::sqrt(t));
       rect(cx - half, cy + j, 2 * half + 1, 1, c);
     }
+  }
+
+  // Mélange un pixel avec une couverture (0..1) pour des bords lisses.
+  void blendPixel(int x, int y, Color c, float cov) {
+    if (cov <= 0.f || c.a == 0) return;
+    if (cov >= 0.999f) { pixel(x, y, c); return; }
+    if (unsigned(x) >= unsigned(w_) || unsigned(y) >= unsigned(h_)) return;
+    int a = int(float(c.a) * cov + 0.5f);
+    if (a <= 0) return;
+    pixel(x, y, Color{c.r, c.g, c.b, uint8_t(a)});
+  }
+
+  // Rectangle à coins arrondis lissé par distance signée.
+  void roundRectAA(float x, float y, float w, float h, float r, Color c) {
+    if (w <= 0.f || h <= 0.f || c.a == 0) return;
+    r = std::clamp(r, 0.f, std::min(w, h) * 0.5f);
+    int x0 = std::max(0, int(std::floor(x - 1.f)));
+    int x1 = std::min(w_, int(std::ceil(x + w + 1.f)));
+    int y0 = std::max(0, int(std::floor(y - 1.f)));
+    int y1 = std::min(h_, int(std::ceil(y + h + 1.f)));
+    float cx = x + w * 0.5f, cy = y + h * 0.5f;
+    float hx = w * 0.5f - r, hy = h * 0.5f - r;
+    for (int py = y0; py < y1; ++py) {
+      float qy = std::fabs(float(py) + 0.5f - cy) - hy;
+      for (int px = x0; px < x1; ++px) {
+        float qx = std::fabs(float(px) + 0.5f - cx) - hx;
+        float ox = std::max(qx, 0.f), oy = std::max(qy, 0.f);
+        float d = std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.f) - r;
+        if (d >= 0.5f) continue;
+        float cov = 0.5f - d;
+        if (cov >= 0.999f && c.a == 255) put(px, py, c.pack());
+        else blendPixel(px, py, c, cov);
+      }
+    }
+  }
+
+  // Contour arrondi lissé (trait interieur d'epaisseur t).
+  void roundRectStrokeAA(float x, float y, float w, float h, float r, float t, Color c) {
+    if (w <= 0.f || h <= 0.f || t <= 0.f || c.a == 0) return;
+    r = std::clamp(r, 0.f, std::min(w, h) * 0.5f);
+    int x0 = std::max(0, int(std::floor(x - 1.f)));
+    int x1 = std::min(w_, int(std::ceil(x + w + 1.f)));
+    int y0 = std::max(0, int(std::floor(y - 1.f)));
+    int y1 = std::min(h_, int(std::ceil(y + h + 1.f)));
+    float cx = x + w * 0.5f, cy = y + h * 0.5f;
+    float hx = w * 0.5f - r, hy = h * 0.5f - r;
+    for (int py = y0; py < y1; ++py) {
+      float qy = std::fabs(float(py) + 0.5f - cy) - hy;
+      for (int px = x0; px < x1; ++px) {
+        float qx = std::fabs(float(px) + 0.5f - cx) - hx;
+        float ox = std::max(qx, 0.f), oy = std::max(qy, 0.f);
+        float d = std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.f) - r;
+        float dist = d > 0.f ? d : (d < -t ? -t - d : 0.f);
+        float cov = 0.5f - dist;
+        if (cov > 0.f) blendPixel(px, py, c, cov);
+      }
+    }
+  }
+
+  // Disque lissé.
+  void circleAA(float cx, float cy, float r, Color c) {
+    if (r <= 0.f || c.a == 0) return;
+    int x0 = std::max(0, int(std::floor(cx - r - 1.f)));
+    int x1 = std::min(w_, int(std::ceil(cx + r + 1.f)));
+    int y0 = std::max(0, int(std::floor(cy - r - 1.f)));
+    int y1 = std::min(h_, int(std::ceil(cy + r + 1.f)));
+    for (int py = y0; py < y1; ++py) {
+      float dy = float(py) + 0.5f - cy;
+      for (int px = x0; px < x1; ++px) {
+        float dx = float(px) + 0.5f - cx;
+        float d = std::sqrt(dx * dx + dy * dy) - r;
+        if (d >= 0.5f) continue;
+        float cov = 0.5f - d;
+        if (cov >= 0.999f && c.a == 255) put(px, py, c.pack());
+        else blendPixel(px, py, c, cov);
+      }
+    }
+  }
+
+  // Polygone rempli avec suréchantillonnage 4x4 (pointeur, icônes).
+  void polygonAA(const float* xy, int n, Color c) {
+    if (n < 3 || c.a == 0) return;
+    float minX = xy[0], maxX = xy[0], minY = xy[1], maxY = xy[1];
+    for (int i = 1; i < n; ++i) {
+      minX = std::min(minX, xy[i * 2]); maxX = std::max(maxX, xy[i * 2]);
+      minY = std::min(minY, xy[i * 2 + 1]); maxY = std::max(maxY, xy[i * 2 + 1]);
+    }
+    int x0 = std::max(0, int(std::floor(minX)));
+    int x1 = std::min(w_, int(std::ceil(maxX)));
+    int y0 = std::max(0, int(std::floor(minY)));
+    int y1 = std::min(h_, int(std::ceil(maxY)));
+    auto inside = [&](float px, float py) {
+      bool in = false;
+      for (int i = 0, j = n - 1; i < n; j = i++) {
+        float xi = xy[i * 2], yi = xy[i * 2 + 1];
+        float xj = xy[j * 2], yj = xy[j * 2 + 1];
+        if (((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi) + xi)) in = !in;
+      }
+      return in;
+    };
+    for (int py = y0; py < y1; ++py)
+      for (int px = x0; px < x1; ++px) {
+        int hit = 0;
+        for (int sy = 0; sy < 4; ++sy)
+          for (int sx = 0; sx < 4; ++sx)
+            if (inside(float(px) + (float(sx) + 0.5f) / 4.f, float(py) + (float(sy) + 0.5f) / 4.f)) ++hit;
+        if (hit) blendPixel(px, py, c, float(hit) / 16.f);
+      }
   }
   // Triangle plein par balayage horizontal, ecriture directe si opaque.
   void tri(int x0, int y0, int x1, int y1, int x2, int y2, Color c) {
@@ -776,16 +898,26 @@ inline int runOn(Platform& plat, Game& g, int w, int h) {
   const double step = 1.0 / 60.0;
   double acc = 0, last = plat.time();
   while (!in.quit) {
-    plat.poll(in);
+    // Sonder les entrees au moment d'un pas de jeu (pas pendant l'attente) :
+    // un clic bref n'est plus ecrase avant d'etre traite.
     double now = plat.time();
+    bool polled = false;
+    if (now <= last) {  // horloge simulee ou figee : le sondage peut faire avancer le temps
+      plat.poll(in);
+      polled = true;
+      now = plat.time();
+      if (now <= last) now = last + step;  // horloge constante : un pas par tour
+    }
     acc += std::min(now - last, 0.25);
     last = now;
     bool ran = false;
-    while (acc >= step) {
+    while (acc >= step && !in.quit) {
+      if (!polled) { plat.poll(in); polled = true; }
       g.update(float(step), in);
       in.endFrame();
       acc -= step;
       ran = true;
+      polled = false;
     }
     if (ran) {
       g.draw(canvas);
@@ -824,6 +956,74 @@ inline const uint8_t* glyph(char ch) {
       {0x00, 0x00, 0x5F, 0x00, 0x00}, {0x00, 0x00, 0x00, 0x00, 0x00}};  // : - . ! espace
   const char* p = std::strchr(order, std::toupper(static_cast<unsigned char>(ch)));
   return (p && *p) ? f[p - order] : nullptr;
+}
+
+// ------------------------------------------- texte vectoriel lisse (TTF)
+struct UiGlyph {
+  int w = 0, h = 0, xoff = 0, yoff = 0, adv = 0;
+  std::vector<uint8_t> bmp;
+};
+// Decode un point de code UTF-8 et avance l'indice (0 sur fin de chaine).
+inline uint32_t uiUtf8Next(const std::string& s, size_t& i) {
+  if (i >= s.size()) return 0;
+  unsigned char c = static_cast<unsigned char>(s[i++]);
+  if (c < 0x80) return c;
+  int extra = (c >= 0xF0) ? 3 : (c >= 0xE0) ? 2 : (c >= 0xC0) ? 1 : 0;
+  uint32_t cp = extra == 3 ? (c & 0x07) : extra == 2 ? (c & 0x0F) : (c & 0x1F);
+  for (int k = 0; k < extra && i < s.size(); ++k) {
+    unsigned char n = static_cast<unsigned char>(s[i]);
+    if ((n & 0xC0) != 0x80) break;
+    cp = (cp << 6) | (n & 0x3F);
+    ++i;
+  }
+  return extra == 0 ? 0xFFFD : cp;
+}
+
+struct UiFontState {
+  stbtt_fontinfo info{};
+  bool ok = false;
+  float capPerPx = 0.729f;
+  std::map<uint64_t, UiGlyph> cache;
+};
+inline UiFontState& uiFont(bool bold) {
+  static UiFontState states[2];
+  static bool init = false;
+  if (!init) {
+    init = true;
+    const unsigned char* data[2] = {pyxoraFontRegular, pyxoraFontBold};
+    for (int i = 0; i < 2; ++i) {
+      UiFontState& s = states[i];
+      s.ok = stbtt_InitFont(&s.info, data[i], 0) != 0;
+      if (s.ok) {
+        int asc = 0, desc = 0, gap = 0;
+        stbtt_GetFontVMetrics(&s.info, &asc, &desc, &gap);
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        if (asc - desc > 0 && stbtt_GetCodepointBox(&s.info, 'H', &x0, &y0, &x1, &y1) && y1 > 0)
+          s.capPerPx = float(y1) / float(asc - desc);
+      }
+    }
+  }
+  return states[bold ? 1 : 0];
+}
+inline const UiGlyph& uiGlyph(UiFontState& fs, int cp, float px, int scaleKey) {
+  uint64_t key = (uint64_t(uint32_t(scaleKey)) << 32) | uint32_t(cp);
+  auto it = fs.cache.find(key);
+  if (it != fs.cache.end()) return it->second;
+  UiGlyph g;
+  float sc = stbtt_ScaleForPixelHeight(&fs.info, px);
+  int adv = 0, lsb = 0;
+  stbtt_GetCodepointHMetrics(&fs.info, cp, &adv, &lsb);
+  int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  stbtt_GetCodepointBitmapBox(&fs.info, cp, sc, sc, &x0, &y0, &x1, &y1);
+  g.xoff = x0; g.yoff = y0;
+  g.w = std::max(0, x1 - x0);
+  g.h = std::max(0, y1 - y0);
+  g.adv = int(std::lround(adv * sc));
+  g.bmp.assign(size_t(g.w) * size_t(g.h), 0);
+  if (g.w > 0 && g.h > 0)
+    stbtt_MakeCodepointBitmap(&fs.info, g.bmp.data(), g.w, g.h, g.w, sc, sc, cp);
+  auto res = fs.cache.emplace(key, std::move(g));
+  return res.first->second;
 }
 
 // ------------------------------------------------- l'API facile : Pyxora
@@ -1036,18 +1236,64 @@ class Pyxora : public Game {
   }
   void image(const Canvas& s, float x, float y, int scale = 1) { cv_->blit(s, int(x), int(y), scale); }
   void text(float x, float y, const std::string& s, Color c = colors::white, int scale = 2) {
-    int cx = int(x);
-    for (char ch : s) {
-      if (const uint8_t* g = glyph(ch))
-        for (int col = 0; col < 5; ++col)
-          for (int row = 0; row < 7; ++row)
-            if ((g[col] >> row) & 1) cv_->rect(cx + col * scale, int(y) + row * scale, scale, scale, c);
-      cx += 6 * scale;
+    if (s.empty()) return;
+    if (scale < 1) scale = 1;
+    UiFontState& fs = uiFont(scale >= 3);
+    if (!fs.ok) {  // Repli sur la police bitmap si le TTF n'a pas pu etre lu.
+      int cx = int(x);
+      for (char ch : s) {
+        if (const uint8_t* g = glyph(ch))
+          for (int col = 0; col < 5; ++col)
+            for (int row = 0; row < 7; ++row)
+              if ((g[col] >> row) & 1) cv_->rect(cx + col * scale, int(y) + row * scale, scale, scale, c);
+        cx += 6 * scale;
+      }
+      return;
+    }
+    const float px = float(scale) * 7.f / std::max(0.1f, fs.capPerPx);
+    const int baseline = int(std::lround(y + 7.f * scale));
+    int cx = int(std::lround(x));
+    for (size_t si = 0; si < s.size();) {
+      uint32_t cp = uiUtf8Next(s, si);
+      if (cp < 32 || cp > 0xFFFF) { cx += int(6.f * scale); continue; }
+      const UiGlyph& g = uiGlyph(fs, int(cp), px, scale);
+      if (g.w > 0 && g.h > 0) {
+        int gx = cx + g.xoff, gy = baseline + g.yoff;
+        for (int j = 0; j < g.h; ++j) {
+          int py = gy + j;
+          if (py < 0 || py >= cv_->h()) continue;
+          const uint8_t* row = g.bmp.data() + size_t(j) * size_t(g.w);
+          for (int i = 0; i < g.w; ++i) {
+            uint8_t a = row[i];
+            if (!a) continue;
+            int pxp = gx + i;
+            if (pxp < 0 || pxp >= cv_->w()) continue;
+            int al = int(c.a) * int(a) / 255;
+            if (al > 0) cv_->pixel(pxp, py, Color{c.r, c.g, c.b, uint8_t(al)});
+          }
+        }
+      }
+      cx += g.adv;
     }
   }
   float textWidth(const std::string& s, int scale = 2) const {
-    return s.empty() ? 0.f : float((int(s.size()) * 6 - 1) * scale);
+    if (s.empty()) return 0.f;
+    if (scale < 1) scale = 1;
+    UiFontState& fs = uiFont(scale >= 3);
+    if (!fs.ok) return float((int(s.size()) * 6 - 1) * scale);
+    const float px = float(scale) * 7.f / std::max(0.1f, fs.capPerPx);
+    const float sc = stbtt_ScaleForPixelHeight(&fs.info, px);
+    float w = 0.f;
+    for (size_t si = 0; si < s.size();) {
+      uint32_t cp = uiUtf8Next(s, si);
+      int adv = 0, lsb = 0;
+      if (cp >= 32 && cp <= 0xFFFF) stbtt_GetCodepointHMetrics(&fs.info, int(cp), &adv, &lsb);
+      else adv = int(6.f * scale / std::max(0.01f, sc));
+      w += adv * sc;
+    }
+    return std::max(0.f, w - px * 0.06f);
   }
+  float textHeight(int scale = 2) const { return 7.f * std::max(1, scale); }
   void textCentered(float cx, float y, const std::string& s, Color c = colors::white, int scale = 2) {
     text(cx - textWidth(s, scale) * 0.5f, y, s, c, scale);
   }
@@ -1274,9 +1520,9 @@ class Pyxora : public Game {
     PadLayout l = padLayoutFor(w_, h_);
     bool act = in_ && in_->padActive;
     int sx = int(l.sx), sy = int(l.sy), sr = int(l.sr), kr = int(l.kr);
-    cv_->circle(sx, sy, sr + 2, rgb(80, 88, 110, 170));
-    cv_->circle(sx, sy, sr, rgb(18, 22, 32, 150));
-    cv_->circle(sx, sy, sr - 4, rgb(30, 35, 50, 140));
+    cv_->circleAA(float(sx), float(sy), float(sr + 2), rgb(80, 88, 110, 170));
+    cv_->circleAA(float(sx), float(sy), float(sr), rgb(18, 22, 32, 150));
+    cv_->circleAA(float(sx), float(sy), float(sr - 4), rgb(30, 35, 50, 140));
     for (int a = 0; a < 4; ++a) {
       float ang = float(a) * 1.5707963f;
       cv_->line(int(sx + std::cos(ang) * (sr - 20)), int(sy + std::sin(ang) * (sr - 20)),
@@ -1285,18 +1531,20 @@ class Pyxora : public Game {
     }
     int kx = int(l.sx + (in_ ? in_->padKnobX : 0));
     int ky = int(l.sy + (in_ ? in_->padKnobY : 0));
-    if (act) cv_->circle(kx, ky, kr + 3, rgb(96, 148, 255, 110));
-    cv_->circle(kx, ky, kr, act ? rgb(96, 148, 255, 235) : rgb(52, 58, 78, 215));
-    cv_->circle(kx, ky, int(kr * 0.42f), rgb(236, 239, 246, 110));
+    if (act) cv_->circleAA(float(kx), float(ky), float(kr + 3), rgb(96, 148, 255, 110));
+    cv_->circleAA(float(kx), float(ky), float(kr), act ? rgb(96, 148, 255, 235) : rgb(52, 58, 78, 215));
+    cv_->circleAA(float(kx), float(ky), float(kr) * 0.42f, rgb(236, 239, 246, 110));
     const char* labels[3] = {"A", "B", "Z"};
     const Color rim[3] = {rgb(96, 148, 255), rgb(245, 150, 40), rgb(250, 215, 50)};
     for (int b = 0; b < 3; ++b) {
       int x = int(l.bx[b]), y = int(l.by[b]), r = int(l.br);
       bool down = in_ && in_->vbtn[b];
-      cv_->circle(x, y, r + 3, down ? rgb(236, 239, 246, 235) : rgb(80, 88, 110, 190));
-      cv_->circle(x, y, r, down ? rim[b] : rgb(18, 22, 32, 175));
-      if (down) cv_->circle(x, y, r - 5, rgb(255, 255, 255, 45));
-      text(l.bx[b] - 7, l.by[b] - 10, labels[b], down ? rgb(16, 18, 26) : rgb(236, 239, 246), 3);
+      cv_->circleAA(float(x), float(y), float(r + 3), down ? rgb(236, 239, 246, 235) : rgb(80, 88, 110, 190));
+      cv_->circleAA(float(x), float(y), float(r), down ? rim[b] : rgb(18, 22, 32, 175));
+      if (down) cv_->circleAA(float(x), float(y), float(r - 5), rgb(255, 255, 255, 45));
+      float tw = textWidth(labels[b], 3);
+      text(l.bx[b] - tw * 0.5f, l.by[b] - 7.f * 3 * 0.5f, labels[b],
+           down ? rgb(16, 18, 26) : rgb(236, 239, 246), 3);
     }
   }
   void drawTouchControls() {
@@ -1304,12 +1552,9 @@ class Pyxora : public Game {
     TouchLayout l = layoutFor(w_, h_);
     Color off = rgb(20, 23, 33, 190), on = rgb(96, 148, 255, 225), ink = rgb(236, 239, 246, 230);
     auto box = [&](const Rect& r, bool active, int dir) {
-      cv_->rect(int(r.x), int(r.y), int(r.w), int(r.h), active ? on : off);
-      Color edge = active ? ink : rgb(110, 118, 140, 180);
-      cv_->rect(int(r.x), int(r.y), int(r.w), 2, edge);
-      cv_->rect(int(r.x), int(r.y + r.h - 2), int(r.w), 2, edge);
-      cv_->rect(int(r.x), int(r.y), 2, int(r.h), edge);
-      cv_->rect(int(r.x + r.w - 2), int(r.y), 2, int(r.h), edge);
+      cv_->roundRectAA(r.x, r.y, r.w, r.h, 14, active ? on : off);
+      cv_->roundRectAA(r.x, r.y, r.w, r.h, 14, active ? ink : rgb(110, 118, 140, 180));
+      cv_->roundRectAA(r.x + 2, r.y + 2, r.w - 4, r.h - 4, 12, active ? on : off);
       arrow(r.x + r.w * 0.5f, r.y + r.h * 0.5f, 9, dir, ink);
     };
     box(l.left, in_ && in_->vaxisX < 0, 0);
@@ -1317,9 +1562,10 @@ class Pyxora : public Game {
     box(l.up, in_ && in_->vaxisY < 0, 2);
     box(l.down, in_ && in_->vaxisY > 0, 3);
     auto btn = [&](float cx, float cy, float r, const char* label, bool active) {
-      cv_->circle(cx, cy, r + 2, active ? ink : rgb(110, 118, 140, 180));
-      cv_->circle(cx, cy, r, active ? on : off);
-      text(cx - 7, cy - 10, label, ink, 3);
+      cv_->circleAA(cx, cy, r + 2, active ? ink : rgb(110, 118, 140, 180));
+      cv_->circleAA(cx, cy, r, active ? on : off);
+      float tw = textWidth(label, 3);
+      text(cx - tw * 0.5f, cy - 7.f * 3 * 0.5f, label, ink, 3);
     };
     btn(l.ax, l.ay, l.ar, "A", in_ && in_->vbtn[0]);
     btn(l.bx, l.by, l.br, "B", in_ && in_->vbtn[1]);

@@ -258,15 +258,71 @@ inline bool unwrapGpx(const std::vector<uint8_t>& data, std::vector<uint8_t>& ra
 }
 
 // ------------------------------------------------------------------- VM GPX
+
+// Rendu d'un tampon ARGB 320x180 (jeu VM ou video GPXV) vers un Canvas.
+inline void drawFrameBuffer(const uint32_t* buf, pyx::Canvas& cv, int ox, int oy, int scale,
+                            bool smooth, bool scanlines) {
+  const int GW = gpx::GW, GH = gpx::GH;
+
+    if (scale < 1) scale = 1;
+    if (!smooth) {
+      for (int sy = 0; sy < GH; ++sy)
+        for (int sx = 0; sx < GW; ++sx) {
+          uint32_t p = buf[size_t(sy * GW + sx)];
+          int r8 = int((p >> 16) & 255), g8 = int((p >> 8) & 255), b8 = int(p & 255);
+          for (int j = 0; j < scale; ++j) {
+            int dy = oy + sy * scale + j;
+            if (dy < 0 || dy >= cv.h()) continue;
+            bool dark = scanlines && (j == scale - 1);
+            uint32_t q = 0xFF000000u | (uint32_t(dark ? r8 * 3 / 4 : r8) << 16) |
+                         (uint32_t(dark ? g8 * 3 / 4 : g8) << 8) | uint32_t(dark ? b8 * 3 / 4 : b8);
+            for (int i = 0; i < scale; ++i) {
+              int dx = ox + sx * scale + i;
+              if (dx >= 0 && dx < cv.w()) cv.put(dx, dy, q);
+            }
+          }
+        }
+      return;
+    }
+    auto sample = [&](int x, int y) -> uint32_t {
+      x = std::clamp(x, 0, GW - 1); y = std::clamp(y, 0, GH - 1);
+      return buf[size_t(y * GW + x)];
+    };
+    for (int dy = 0; dy < GH * scale; ++dy) {
+      float fy = (float(dy) + 0.5f) / float(scale) - 0.5f;
+      int y0 = int(std::floor(fy)); float ty = fy - y0;
+      for (int dx = 0; dx < GW * scale; ++dx) {
+        float fx = (float(dx) + 0.5f) / float(scale) - 0.5f;
+        int x0 = int(std::floor(fx)); float tx = fx - x0;
+        uint32_t p00 = sample(x0, y0), p10 = sample(x0 + 1, y0), p01 = sample(x0, y0 + 1), p11 = sample(x0 + 1, y0 + 1);
+        auto ch = [&](int sh) {
+          float a = float((p00 >> sh) & 255), b = float((p10 >> sh) & 255);
+          float c = float((p01 >> sh) & 255), d = float((p11 >> sh) & 255);
+          return int((a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty + 0.5f);
+        };
+        int rr = ch(16), gg = ch(8), bb = ch(0);
+        if (scanlines && (dy % scale) == scale - 1) { rr = rr * 3 / 4; gg = gg * 3 / 4; bb = bb * 3 / 4; }
+        int px = ox + dx, py = oy + dy;
+        if (px >= 0 && px < cv.w() && py >= 0 && py < cv.h())
+          cv.put(px, py, 0xFF000000u | (uint32_t(rr) << 16) | (uint32_t(gg) << 8) | uint32_t(bb));
+      }
+    }
+
+}
 struct Vm {
   std::vector<uint8_t> mem;
   std::vector<uint32_t> fb;
   uint32_t r[32] = {};
+  uint32_t hi = 0, lo = 0;  // registres HI/LO (mul, div, mfhi/mflo)
   uint32_t pc = BASE;
   uint8_t cr = 0, cg = 0, cb = 0;
   int frame = 0;
   bool headless = false;
   bool quit = false, frameDone = false, exited = false;
+  bool delayed = false;  // version 2 : delais de branchement MIPS + extensions
+  bool inDelay = false;
+  uint32_t delayTarget = 0;
+  int version = 1;
   std::string err;
   uint32_t errAddr = 0;
   uint32_t input = 0;
@@ -276,10 +332,14 @@ struct Vm {
     std::fill(mem.begin(), mem.end(), 0);
     std::fill(fb.begin(), fb.end(), 0xFF000000u);
     std::memset(r, 0, sizeof r);
+    hi = lo = 0;
     pc = BASE;
     cr = cg = cb = 0;
     frame = 0;
     quit = frameDone = exited = false;
+    delayed = inDelay = false;
+    delayTarget = 0;
+    version = 1;
     err.clear();
     errAddr = 0;
   }
@@ -305,13 +365,24 @@ struct Vm {
     if (!inRange(a, 1)) { fail("ecriture octet invalide", a); return; }
     mem[a] = v;
   }
+  uint16_t rd16(uint32_t a) {
+    if (!inRange(a, 2)) { fail("lecture demi-mot invalide", a); return 0; }
+    return uint16_t(mem[a]) | (uint16_t(mem[a + 1]) << 8);
+  }
+  void wr16(uint32_t a, uint16_t v) {
+    if (!inRange(a, 2)) { fail("ecriture demi-mot invalide", a); return; }
+    mem[a] = uint8_t(v);
+    mem[a + 1] = uint8_t(v >> 8);
+  }
   bool loadBytes(const std::vector<uint8_t>& file, std::string* why = nullptr) {
     reset();
     std::vector<uint8_t> raw;
     if (!unwrapGpx(file, raw, why)) return false;
     uint16_t ver = rd16le(raw.data() + 4);
     uint32_t entry = rd32le(raw.data() + 6), size = rd32le(raw.data() + 10);
-    if (ver != 1) { fail("version GPX non geree", ver); if (why) *why = err; return false; }
+    if (ver != 1 && ver != 2) { fail("version GPX non geree", ver); if (why) *why = err; return false; }
+    version = ver;
+    delayed = ver >= 2;
     if (size > MEMSZ - BASE || raw.size() < 14 + size_t(size) || entry < BASE || entry >= BASE + size) {
       fail("en-tete GPXG invalide", entry);
       if (why) *why = err;
@@ -352,21 +423,27 @@ struct Vm {
     if (pc % 4 || !inRange(pc, 4)) { fail("pc invalide", pc); return; }
     uint32_t i;
     std::memcpy(&i, &mem[pc], 4);
+    uint32_t curPc = pc;
+    bool wasDelay = inDelay;
+    uint32_t forced = delayTarget;
+    inDelay = false;
     uint32_t op = i >> 26, rs = (i >> 21) & 31, rt = (i >> 16) & 31, rd = (i >> 11) & 31;
     uint32_t sh = (i >> 6) & 31, fn = i & 63;
     int32_t imm = int16_t(i & 0xFFFF);
     uint32_t uimm = i & 0xFFFF;
-    uint32_t npc = pc + 4;
+    uint32_t npc = curPc + 4;
     auto S = [](uint32_t x) { return int32_t(x); };
-    uint32_t brTarget = uint32_t(int64_t(pc) + 4 + int64_t(imm) * 4);
+    uint32_t brTarget = uint32_t(int64_t(curPc) + 4 + int64_t(imm) * 4);
+    auto jump = [&](uint32_t target) {
+      if (delayed) { inDelay = true; delayTarget = target; npc = curPc + 4; }
+      else npc = target;
+    };
     switch (op) {
       case 0:
         switch (fn) {
           case 0x00: r[rd] = r[rt] << sh; break;
           case 0x02: r[rd] = r[rt] >> sh; break;
           case 0x03: r[rd] = uint32_t(S(r[rt]) >> sh); break;
-          case 0x08: npc = r[rs]; break;
-          case 0x0C: syscall(); break;
           case 0x21: r[rd] = r[rs] + r[rt]; break;
           case 0x23: r[rd] = r[rs] - r[rt]; break;
           case 0x24: r[rd] = r[rs] & r[rt]; break;
@@ -375,23 +452,47 @@ struct Vm {
           case 0x27: r[rd] = ~(r[rs] | r[rt]); break;
           case 0x2A: r[rd] = S(r[rs]) < S(r[rt]) ? 1 : 0; break;
           case 0x2B: r[rd] = r[rs] < r[rt] ? 1 : 0; break;
-          default: fail("instruction R inconnue", pc); break;
+          case 0x08: jump(r[rs]); break;
+          case 0x09: {
+            if (!delayed) { fail("instruction R inconnue", curPc); break; }
+            uint32_t d = r[rs]; r[rd] = curPc + 8; jump(d); break;
+          }
+          case 0x0A: if (delayed) { if (r[rt] == 0) r[rd] = r[rs]; } else fail("instruction R inconnue", curPc); break;
+          case 0x0B: if (delayed) { if (r[rt] != 0) r[rd] = r[rs]; } else fail("instruction R inconnue", curPc); break;
+          case 0x0C: syscall(); break;
+          case 0x0D: if (delayed) break; fail("instruction R inconnue", curPc); break;
+          case 0x0F: if (delayed) break; fail("instruction R inconnue", curPc); break;
+          case 0x04: if (delayed) r[rd] = r[rt] << (r[rs] & 31); else fail("instruction R inconnue", curPc); break;
+          case 0x06: if (delayed) r[rd] = r[rt] >> (r[rs] & 31); else fail("instruction R inconnue", curPc); break;
+          case 0x07: if (delayed) r[rd] = uint32_t(S(r[rt]) >> (r[rs] & 31)); else fail("instruction R inconnue", curPc); break;
+          case 0x10: if (delayed) r[rd] = hi; else fail("instruction R inconnue", curPc); break;
+          case 0x11: if (delayed) hi = r[rs]; else fail("instruction R inconnue", curPc); break;
+          case 0x12: if (delayed) r[rd] = lo; else fail("instruction R inconnue", curPc); break;
+          case 0x13: if (delayed) lo = r[rs]; else fail("instruction R inconnue", curPc); break;
+          case 0x18: if (delayed) { int64_t v = int64_t(S(r[rs])) * int64_t(S(r[rt])); lo = uint32_t(v); hi = uint32_t(uint64_t(v) >> 32); } else fail("instruction R inconnue", curPc); break;
+          case 0x19: if (delayed) { uint64_t v = uint64_t(r[rs]) * uint64_t(r[rt]); lo = uint32_t(v); hi = uint32_t(v >> 32); } else fail("instruction R inconnue", curPc); break;
+          case 0x1A: if (delayed) { if (r[rt] != 0) { int32_t a = S(r[rs]), b = S(r[rt]); lo = uint32_t(a / b); hi = uint32_t(a % b); } } else fail("instruction R inconnue", curPc); break;
+          case 0x1B: if (delayed) { if (r[rt] != 0) { lo = r[rs] / r[rt]; hi = r[rs] % r[rt]; } } else fail("instruction R inconnue", curPc); break;
+          case 0x34: if (r[rs] == r[rt]) fail("trap TEQ", curPc); break;  // verification division par zero
+          default: fail("instruction R inconnue", curPc); break;
         }
         break;
       case 1:
-        if (rt == 0) { if (S(r[rs]) < 0) npc = brTarget; }
-        else if (rt == 1) { if (S(r[rs]) >= 0) npc = brTarget; }
-        else fail("instruction REGIMM inconnue", pc);
+        if (rt == 0) { if (S(r[rs]) < 0) jump(brTarget); }
+        else if (rt == 1) { if (S(r[rs]) >= 0) jump(brTarget); }
+        else if (rt == 0x10 && delayed) { r[31] = curPc + 8; if (S(r[rs]) < 0) jump(brTarget); }
+        else if (rt == 0x11 && delayed) { r[31] = curPc + 8; if (S(r[rs]) >= 0) jump(brTarget); }
+        else fail("instruction REGIMM inconnue", curPc);
         break;
-      case 2: npc = ((pc + 4) & 0xF0000000u) | ((i & 0x03FFFFFFu) << 2); break;
+      case 2: jump(((curPc + 4) & 0xF0000000u) | ((i & 0x03FFFFFFu) << 2)); break;
       case 3:
-        r[31] = pc + 4;
-        npc = ((pc + 4) & 0xF0000000u) | ((i & 0x03FFFFFFu) << 2);
+        r[31] = delayed ? curPc + 8 : curPc + 4;
+        jump(((curPc + 4) & 0xF0000000u) | ((i & 0x03FFFFFFu) << 2));
         break;
-      case 4: if (r[rs] == r[rt]) npc = brTarget; break;
-      case 5: if (r[rs] != r[rt]) npc = brTarget; break;
-      case 6: if (S(r[rs]) <= 0) npc = brTarget; break;
-      case 7: if (S(r[rs]) > 0) npc = brTarget; break;
+      case 4: if (r[rs] == r[rt]) jump(brTarget); break;
+      case 5: if (r[rs] != r[rt]) jump(brTarget); break;
+      case 6: if (S(r[rs]) <= 0) jump(brTarget); break;
+      case 7: if (S(r[rs]) > 0) jump(brTarget); break;
       case 0x09: r[rt] = r[rs] + uint32_t(imm); break;
       case 0x0A: r[rt] = S(r[rs]) < imm ? 1 : 0; break;
       case 0x0B: r[rt] = r[rs] < uint32_t(imm) ? 1 : 0; break;
@@ -400,13 +501,64 @@ struct Vm {
       case 0x0E: r[rt] = r[rs] ^ uimm; break;
       case 0x0F: r[rt] = uimm << 16; break;
       case 0x20: r[rt] = uint32_t(int32_t(int8_t(rd8(r[rs] + uint32_t(imm))))); break;
+      case 0x21: r[rt] = uint32_t(int32_t(int16_t(rd16(r[rs] + uint32_t(imm))))); break;
       case 0x23: r[rt] = rd32(r[rs] + uint32_t(imm)); break;
       case 0x24: r[rt] = rd8(r[rs] + uint32_t(imm)); break;
+      case 0x25: r[rt] = rd16(r[rs] + uint32_t(imm)); break;
       case 0x28: wr8(r[rs] + uint32_t(imm), uint8_t(r[rt])); break;
+      case 0x29: wr16(r[rs] + uint32_t(imm), uint16_t(r[rt])); break;
+      case 0x2A: {  // SWL : octets de poids fort vers l'adresse et le mot precedent
+        uint32_t a = r[rs] + uint32_t(imm);
+        uint32_t n = a & 3u;
+        for (uint32_t j = 0; j <= n; ++j) wr8(a - j, uint8_t(r[rt] >> (24 - 8 * j)));
+        break;
+      }
+      case 0x2E: {  // SWR : octets de poids faible depuis l'adresse jusqu'a la fin du mot
+        uint32_t a = r[rs] + uint32_t(imm);
+        uint32_t n = a & 3u;
+        for (uint32_t j = 0; j < 4 - n; ++j) wr8(a + j, uint8_t(r[rt] >> (8 * j)));
+        break;
+      }
       case 0x2B: wr32(r[rs] + uint32_t(imm), r[rt]); break;
-      default: fail("instruction inconnue", pc); break;
+      case 0x1C: {
+        if (!delayed) { fail("instruction inconnue", curPc); break; }
+        switch (fn) {
+          case 0x00: { int64_t acc = (int64_t(hi) << 32) | int64_t(lo); acc += int64_t(S(r[rs])) * int64_t(S(r[rt])); lo = uint32_t(acc); hi = uint32_t(uint64_t(acc) >> 32); break; }
+          case 0x01: { uint64_t acc = (uint64_t(hi) << 32) | uint64_t(lo); acc += uint64_t(r[rs]) * uint64_t(r[rt]); lo = uint32_t(acc); hi = uint32_t(acc >> 32); break; }
+          case 0x02: r[rd] = uint32_t(S(r[rs])) * uint32_t(S(r[rt])); break;
+          case 0x04: { int64_t acc = (int64_t(hi) << 32) | int64_t(lo); acc -= int64_t(S(r[rs])) * int64_t(S(r[rt])); lo = uint32_t(acc); hi = uint32_t(uint64_t(acc) >> 32); break; }
+          case 0x05: { uint64_t acc = (uint64_t(hi) << 32) | uint64_t(lo); acc -= uint64_t(r[rs]) * uint64_t(r[rt]); lo = uint32_t(acc); hi = uint32_t(acc >> 32); break; }
+          case 0x20: { int n = 0; for (uint32_t v = r[rs]; v && !(v >> 31); v <<= 1) ++n; r[rd] = uint32_t(n); break; }
+          case 0x21: { int n = 0; for (uint32_t v = r[rs]; v & 0x80000000u; v = (v << 1) | 1u) ++n; r[rd] = uint32_t(n); break; }
+          default: fail("instruction SPECIAL2 inconnue", curPc); break;
+        }
+        break;
+      }
+      case 0x1F: {
+        if (!delayed) { fail("instruction inconnue", curPc); break; }
+        if (fn == 0x00) {
+          unsigned pos = sh, sz = rd + 1;
+          uint32_t v = pos ? (r[rs] >> pos) : r[rs];
+          r[rt] = sz >= 32 ? v : (v & ((1u << sz) - 1u));
+        } else if (fn == 0x04) {
+          unsigned pos = sh, sz = rd - pos + 1;
+          if (sz != 0) {
+            uint32_t mask = (sz >= 32 ? 0xFFFFFFFFu : ((1u << sz) - 1u)) << pos;
+            r[rt] = (r[rt] & ~mask) | ((r[rs] << pos) & mask);
+          }
+        } else if (fn == 0x20) {
+          if (sh == 0x10) r[rd] = uint32_t(int32_t(int8_t(r[rt])));       // seb
+          else if (sh == 0x18) r[rd] = uint32_t(int32_t(int16_t(r[rt]))); // seh
+          else if (sh == 0x02) r[rd] = ((r[rt] >> 8) & 0x00FF00FFu) | ((r[rt] & 0x00FF00FFu) << 8);  // wsbh
+          else if (sh == 0x01) { unsigned k = r[rs] & 31; r[rd] = k ? ((r[rt] >> k) | (r[rt] << (32 - k))) : r[rt]; }  // rotr
+          else fail("instruction SPECIAL3 inconnue", curPc);
+        } else fail("instruction SPECIAL3 inconnue", curPc);
+        break;
+      }
+      default: fail("instruction inconnue", curPc); break;
     }
     r[0] = 0;
+    if (wasDelay) npc = forced;
     if (err.empty()) pc = npc;
   }
   // Execute jusqu'au prochain syscall 3 (image) ou 10 (fin).
@@ -422,49 +574,98 @@ struct Vm {
   bool stepOneFrame(uint32_t mask) { return runFrame(mask); }
 
   void draw(pyx::Canvas& cv, int ox, int oy, int scale, bool smooth, bool scanlines) const {
-    if (scale < 1) scale = 1;
-    if (!smooth) {
-      for (int sy = 0; sy < GH; ++sy)
-        for (int sx = 0; sx < GW; ++sx) {
-          uint32_t p = fb[size_t(sy * GW + sx)];
-          int r8 = int((p >> 16) & 255), g8 = int((p >> 8) & 255), b8 = int(p & 255);
-          for (int j = 0; j < scale; ++j) {
-            int dy = oy + sy * scale + j;
-            if (dy < 0 || dy >= cv.h()) continue;
-            bool dark = scanlines && (j == scale - 1);
-            uint32_t q = 0xFF000000u | (uint32_t(dark ? r8 * 3 / 4 : r8) << 16) |
-                         (uint32_t(dark ? g8 * 3 / 4 : g8) << 8) | uint32_t(dark ? b8 * 3 / 4 : b8);
-            for (int i = 0; i < scale; ++i) {
-              int dx = ox + sx * scale + i;
-              if (dx >= 0 && dx < cv.w()) cv.put(dx, dy, q);
-            }
-          }
-        }
-      return;
-    }
-    auto sample = [&](int x, int y) -> uint32_t {
-      x = std::clamp(x, 0, GW - 1); y = std::clamp(y, 0, GH - 1);
-      return fb[size_t(y * GW + x)];
-    };
-    for (int dy = 0; dy < GH * scale; ++dy) {
-      float fy = (float(dy) + 0.5f) / float(scale) - 0.5f;
-      int y0 = int(std::floor(fy)); float ty = fy - y0;
-      for (int dx = 0; dx < GW * scale; ++dx) {
-        float fx = (float(dx) + 0.5f) / float(scale) - 0.5f;
-        int x0 = int(std::floor(fx)); float tx = fx - x0;
-        uint32_t p00 = sample(x0, y0), p10 = sample(x0 + 1, y0), p01 = sample(x0, y0 + 1), p11 = sample(x0 + 1, y0 + 1);
-        auto ch = [&](int sh) {
-          float a = float((p00 >> sh) & 255), b = float((p10 >> sh) & 255);
-          float c = float((p01 >> sh) & 255), d = float((p11 >> sh) & 255);
-          return int((a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty + 0.5f);
-        };
-        int rr = ch(16), gg = ch(8), bb = ch(0);
-        if (scanlines && (dy % scale) == scale - 1) { rr = rr * 3 / 4; gg = gg * 3 / 4; bb = bb * 3 / 4; }
-        int px = ox + dx, py = oy + dy;
-        if (px >= 0 && px < cv.w() && py >= 0 && py < cv.h())
-          cv.put(px, py, 0xFF000000u | (uint32_t(rr) << 16) | (uint32_t(gg) << 8) | uint32_t(bb));
+    drawFrameBuffer(fb.data(), cv, ox, oy, scale, smooth, scanlines);
+  }
+};
+
+
+// -------------------------------------------------------------- video GPXV
+// En-tete 20 octets (magic GPXV, version u16=1, fps u16, largeur u16,
+// hauteur u16, nb images u32, flags u32), puis chaque image : taille u32
+// suivie de paires (nb pixels 1..255, couleur RGB332).
+struct VideoGpx {
+  std::vector<uint8_t> data;
+  std::vector<uint32_t> offsets, sizes;
+  std::vector<uint32_t> fb;
+  int fps = 30, frameCount = 0, frame = 0;
+  double time = 0;
+  bool loop = true;
+
+  void reset() {
+    data.clear(); offsets.clear(); sizes.clear();
+    fps = 30; frameCount = 0; frame = 0; time = 0;
+    fb.assign(size_t(GW) * GH, 0xFF000000u);
+  }
+  bool loadBytes(const std::vector<uint8_t>& bytes, std::string* why = nullptr) {
+    reset();
+    auto fail = [&](const char* m) { if (why) *why = m; return false; };
+    if (bytes.size() < 20 || std::memcmp(bytes.data(), "GPXV", 4) != 0) return fail("SIGNATURE GPXV ABSENTE");
+    uint16_t ver = rd16le(bytes.data() + 4);
+    int f = int(rd16le(bytes.data() + 6));
+    int w = int(rd16le(bytes.data() + 8)), h = int(rd16le(bytes.data() + 10));
+    uint32_t n = rd32le(bytes.data() + 12);
+    if (ver != 1) return fail("VERSION GPXV NON GEREE");
+    if (f < 1 || f > 120) return fail("FPS GPXV INVALIDE");
+    if (w != GW || h != GH) return fail("DIMENSIONS GPXV 320X180 ATTENDUES");
+    if (n < 1 || n > 200000) return fail("NOMBRE D'IMAGES GPXV INVALIDE");
+    size_t p = 20;
+    offsets.reserve(n); sizes.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) {
+      if (p + 4 > bytes.size()) return fail("IMAGE GPXV TRONQUEE");
+      uint32_t sz = rd32le(bytes.data() + p);
+      p += 4;
+      if (sz < 2 || p + sz > bytes.size()) return fail("DONNEES GPXV TRONQUEES");
+      uint32_t px = 0, q = uint32_t(p), end = uint32_t(p + sz);
+      while (q + 1 < end) {
+        uint32_t cnt = bytes[q]; q += 2;
+        if (cnt == 0) return fail("RLE GPXV INVALIDE");
+        px += cnt;
+        if (px > uint32_t(GW * GH)) return fail("RLE GPXV TROP LONG");
       }
+      if (q != end || px != uint32_t(GW * GH)) return fail("IMAGE GPXV INCOMPLETE");
+      offsets.push_back(uint32_t(p));
+      sizes.push_back(sz);
+      p += sz;
     }
+    data = bytes;
+    fps = f;
+    frameCount = int(n);
+    frame = 0; time = 0;
+    if (!decodeFrame(0)) return fail("IMAGE GPXV ILLISIBLE");
+    return true;
+  }
+  bool decodeFrame(int idx) {
+    if (idx < 0 || idx >= frameCount || fb.size() != size_t(GW) * GH) return false;
+    const uint8_t* p = data.data() + offsets[size_t(idx)];
+    uint32_t sz = sizes[size_t(idx)], pos = 0, out = 0;
+    while (pos + 1 < sz) {
+      uint32_t cnt = p[pos++];
+      uint32_t c = p[pos++];
+      int rr = int((c >> 5) & 7), gg = int((c >> 2) & 7), bb = int(c & 3);
+      uint32_t col = 0xFF000000u | (uint32_t(rr * 255 / 7) << 16) |
+                     (uint32_t(gg * 255 / 7) << 8) | uint32_t(bb * 85);
+      for (uint32_t k = 0; k < cnt && out < fb.size(); ++k) fb[out++] = col;
+    }
+    return out == fb.size();
+  }
+  void update(double dt) {
+    if (frameCount <= 0) return;
+    time += std::max(0.0, dt);
+    double spf = 1.0 / double(fps);
+    bool changed = false;
+    while (time >= spf) {
+      time -= spf;
+      ++frame;
+      if (frame >= frameCount) {
+        if (loop) frame = 0;
+        else { frame = frameCount - 1; time = 0; }
+      }
+      changed = true;
+    }
+    if (changed) decodeFrame(frame);
+  }
+  void draw(pyx::Canvas& cv, int ox, int oy, int scale, bool smooth, bool scanlines) const {
+    drawFrameBuffer(fb.data(), cv, ox, oy, scale, smooth, scanlines);
   }
 };
 

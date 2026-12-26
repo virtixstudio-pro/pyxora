@@ -378,26 +378,54 @@ struct P25 {
 };
 struct View25 {
   float scale = 1, ox = 0, oy = 0;
+  // Camera 3D : rotation autour du centre de la scene, zoom et centre tourne.
+  float yaw = 0, cs = 1, sn = 0;
+  float cx = 0, cy = 0;
+  float zoom = 1;
 };
 constexpr float HW = 32.f, HH = 16.f, ZH = 26.f;
 
 inline P25 project(const View25& v, float wx, float wy, float z = 0) {
   float hw = HW * v.scale, hh = HH * v.scale, zh = ZH * v.scale;
-  return {v.ox + (wx - wy) * hw, v.oy + (wx + wy) * hh - z * zh};
+  float dx = wx - v.cx, dy = wy - v.cy;
+  float rx = dx * v.cs - dy * v.sn;
+  float ry = dx * v.sn + dy * v.cs;
+  return {v.ox + (rx - ry) * hw, v.oy + (rx + ry) * hh - z * zh};
+}
+
+inline float depthOf(const View25& v, float wx, float wy) {
+  float dx = wx - v.cx, dy = wy - v.cy;
+  return (dx * v.cs - dy * v.sn) + (dx * v.sn + dy * v.cs);
+}
+
+inline bool faceVisible(const View25& v, float nx, float ny) {
+  return nx * (v.cs + v.sn) + ny * (v.cs - v.sn) > 0.0001f;
+}
+
+inline View25 viewInRectEx(const Scene& s, float x, float y, float w, float h, float margin,
+                           float yaw, float zoom) {
+  View25 v;
+  int mh = s.maxHeight();
+  float cs = std::cos(yaw), sn = std::sin(yaw);
+  float hx = float(s.cols) * 0.5f, hy = float(s.rows) * 0.5f;
+  float A = hx * std::fabs(cs) + hy * std::fabs(sn);
+  float B = hx * std::fabs(sn) + hy * std::fabs(cs);
+  float spanW = 2.f * (A + B) * HW;
+  float spanH = 2.f * (A + B) * HH + float(mh) * ZH;
+  float availW = std::max(40.f, w - 2 * margin);
+  float availH = std::max(40.f, h - 2 * margin);
+  zoom = std::clamp(zoom, 0.4f, 2.4f);
+  v.scale = std::clamp(std::min(availW / spanW, availH / spanH), 0.16f, 1.7f) * zoom;
+  v.yaw = yaw; v.cs = cs; v.sn = sn; v.zoom = zoom;
+  v.cx = hx; v.cy = hy;
+  v.ox = x + w * 0.5f;
+  float top = y + margin + (availH - spanH * v.scale) * 0.5f;
+  v.oy = top + float(mh) * ZH * v.scale + (A + B) * HH * v.scale;
+  return v;
 }
 
 inline View25 viewInRect(const Scene& s, float x, float y, float w, float h, float margin = 16) {
-  View25 v;
-  int mh = s.maxHeight();
-  float spanW = float(s.cols + s.rows) * HW;
-  float spanH = float(s.cols + s.rows) * HH + float(mh) * ZH;
-  float availW = std::max(40.f, w - 2 * margin);
-  float availH = std::max(40.f, h - 2 * margin);
-  v.scale = std::clamp(std::min(availW / spanW, availH / spanH), 0.18f, 1.7f);
-  v.ox = x + w * 0.5f + float(s.rows - s.cols) * HW * 0.5f * v.scale;
-  float top = y + margin + (availH - spanH * v.scale) * 0.5f;
-  v.oy = top + float(mh) * ZH * v.scale;
-  return v;
+  return viewInRectEx(s, x, y, w, h, margin, 0.f, 1.f);
 }
 
 inline void quad(Pyxora& g, const P25& a, const P25& b, const P25& c, const P25& d, Color col) {
@@ -442,18 +470,23 @@ inline void drawTile(Pyxora& g, const Scene& s, int c, int r, const View25& v) {
   P25 d = project(v, float(c), float(r + 1), float(h));
   Color top = tileTopColor(kind);
   if (h > 0) {
+    P25 a0 = project(v, float(c), float(r), 0);
     P25 b0 = project(v, float(c + 1), float(r), 0);
     P25 c0 = project(v, float(c + 1), float(r + 1), 0);
     P25 d0 = project(v, float(c), float(r + 1), 0);
     Color sideR = shade(top, 0.58f, -8);
     Color sideL = shade(top, 0.76f, -4);
-    if (kind == Water) { sideR = rgb(28, 92, 166); sideL = rgb(38, 112, 192); }
-    else if (kind == Lava) { sideR = rgb(146, 42, 24); sideL = rgb(190, 62, 30); }
-    else if (kind == Wall) { sideR = rgb(48, 54, 74); sideL = rgb(68, 74, 98); }
-    quad(g, b, cc, c0, b0, sideR);
-    quad(g, d, cc, c0, d0, sideL);
-    // Arête lumineuse sur le dessus.
-    g.line(cc.x, cc.y, c0.x, c0.y, rgb(8, 10, 18, 70));
+    Color sideR2 = shade(top, 0.66f, -6);
+    Color sideL2 = shade(top, 0.84f, -2);
+    if (kind == Water) { sideR = rgb(28, 92, 166); sideL = rgb(38, 112, 192); sideR2 = rgb(34, 102, 178); sideL2 = rgb(44, 122, 204); }
+    else if (kind == Lava) { sideR = rgb(146, 42, 24); sideL = rgb(190, 62, 30); sideR2 = rgb(164, 50, 26); sideL2 = rgb(208, 74, 34); }
+    else if (kind == Wall) { sideR = rgb(48, 54, 74); sideL = rgb(68, 74, 98); sideR2 = rgb(56, 62, 84); sideL2 = rgb(76, 84, 108); }
+    // Faces visibles selon la rotation : +x, +y, -x, -y.
+    if (faceVisible(v, 1, 0)) quad(g, b, cc, c0, b0, sideR);
+    if (faceVisible(v, 0, 1)) quad(g, d, cc, c0, d0, sideL);
+    if (faceVisible(v, -1, 0)) quad(g, a, d, d0, a0, sideR2);
+    if (faceVisible(v, 0, -1)) quad(g, a, b, b0, a0, sideL2);
+    if (faceVisible(v, 1, 0)) g.line(cc.x, cc.y, c0.x, c0.y, rgb(8, 10, 18, 70));
   }
   float checker = ((c + r) & 1) ? 0.93f : 1.0f;
   top = shade(top, checker + std::min(h, 4) * 0.025f);
@@ -505,11 +538,14 @@ inline void drawBox(Pyxora& g, const View25& v, float wx, float wy, float baseZ,
   P25 b = project(v, wx + half, wy - half, baseZ + height);
   P25 c = project(v, wx + half, wy + half, baseZ + height);
   P25 d = project(v, wx - half, wy + half, baseZ + height);
+  P25 a0 = project(v, wx - half, wy - half, baseZ);
   P25 b0 = project(v, wx + half, wy - half, baseZ);
   P25 c0 = project(v, wx + half, wy + half, baseZ);
   P25 d0 = project(v, wx - half, wy + half, baseZ);
-  quad(g, b, c, c0, b0, right);
-  quad(g, d, c, c0, d0, left);
+  if (faceVisible(v, 1, 0)) quad(g, b, c, c0, b0, right);
+  if (faceVisible(v, 0, 1)) quad(g, d, c, c0, d0, left);
+  if (faceVisible(v, -1, 0)) quad(g, a, d, d0, a0, shade(right, 0.78f));
+  if (faceVisible(v, 0, -1)) quad(g, a, b, b0, a0, shade(left, 0.78f));
   quad(g, a, b, c, d, top);
   Color edge = rgb(20, 18, 26, 145);
   g.line(a.x, a.y, b.x, b.y, edge);
@@ -1095,9 +1131,10 @@ inline bool pointInQuadStrict(float px, float py, const P25& a, const P25& b, co
 }
 
 inline bool pickCell(const Scene& s, const View25& v, float mx, float my, int& outC, int& outR) {
-  for (int sum = s.cols + s.rows - 2; sum >= 0; --sum)
-    for (int c = std::max(0, sum - (s.rows - 1)); c <= std::min(s.cols - 1, sum); ++c) {
-      int r = sum - c;
+  bool found = false;
+  float best = -1e30f;
+  for (int r = 0; r < s.rows; ++r)
+    for (int c = 0; c < s.cols; ++c) {
       int h = s.heightAt(c, r);
       P25 a = project(v, float(c), float(r), float(h));
       P25 b = project(v, float(c + 1), float(r), float(h));
@@ -1105,15 +1142,23 @@ inline bool pickCell(const Scene& s, const View25& v, float mx, float my, int& o
       P25 d = project(v, float(c), float(r + 1), float(h));
       bool hit = pointInQuad(mx, my, a, b, cc, d);
       if (!hit && h > 0) {
+        P25 a0 = project(v, float(c), float(r), 0);
         P25 b0 = project(v, float(c + 1), float(r), 0);
         P25 c0 = project(v, float(c + 1), float(r + 1), 0);
         P25 d0 = project(v, float(c), float(r + 1), 0);
-        if (pointInQuadStrict(mx, my, b, cc, c0, b0) || pointInQuadStrict(mx, my, d, cc, c0, d0)) hit = true;
+        if ((faceVisible(v, 1, 0) && pointInQuadStrict(mx, my, b, cc, c0, b0)) ||
+            (faceVisible(v, 0, 1) && pointInQuadStrict(mx, my, d, cc, c0, d0)) ||
+            (faceVisible(v, -1, 0) && pointInQuadStrict(mx, my, a, d, d0, a0)) ||
+            (faceVisible(v, 0, -1) && pointInQuadStrict(mx, my, a, b, b0, a0)))
+          hit = true;
       }
-      if (hit) { outC = c; outR = r; return true; }
+      if (hit) {
+        float dep = depthOf(v, float(c) + 0.5f, float(r) + 0.5f);
+        if (!found || dep > best) { found = true; best = dep; outC = c; outR = r; }
+      }
     }
-  outC = outR = -1;
-  return false;
+  if (!found) outC = outR = -1;
+  return found;
 }
 
 // ----------------------------------------------------------- rendu scenes
@@ -1124,9 +1169,9 @@ inline void drawEditorScene(Pyxora& g, const Scene& s, const View25& v, float ti
   items.reserve(size_t(s.cols) * s.rows + s.objs.size());
   for (int r = 0; r < s.rows; ++r)
     for (int c = 0; c < s.cols; ++c)
-      items.push_back({float(c + r) + 1.0f, 0, s.idx(c, r)});
+      items.push_back({depthOf(v, float(c) + 0.5f, float(r) + 0.5f), 0, s.idx(c, r)});
   for (size_t i = 0; i < s.objs.size(); ++i)
-    items.push_back({s.objs[i].x + s.objs[i].y + 0.01f, 1, int(i)});
+    items.push_back({depthOf(v, s.objs[i].x, s.objs[i].y) + 0.01f, 1, int(i)});
   std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
     if (a.depth != b.depth) return a.depth < b.depth;
     return a.kind < b.kind;
@@ -1172,14 +1217,14 @@ inline void drawGame25(Pyxora& g, const Game25& gm, const View25& v) {
   items.reserve(size_t(s.cols) * s.rows + gm.rts.size() + 1);
   for (int r = 0; r < s.rows; ++r)
     for (int c = 0; c < s.cols; ++c)
-      items.push_back({float(c + r) + 1.0f, 0, s.idx(c, r)});
+      items.push_back({depthOf(v, float(c) + 0.5f, float(r) + 0.5f), 0, s.idx(c, r)});
   for (size_t i = 0; i < gm.rts.size(); ++i) {
     const auto& rt = gm.rts[i];
     if (!rt.active) continue;
     if (rt.o.type == Spawn) continue;
-    items.push_back({rt.o.x + rt.o.y + 0.01f, 1, int(i)});
+    items.push_back({depthOf(v, rt.o.x, rt.o.y) + 0.01f, 1, int(i)});
   }
-  items.push_back({gm.px + gm.py + 0.05f, 2, 0});
+  items.push_back({depthOf(v, gm.px, gm.py) + 0.05f, 2, 0});
   std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
     if (a.depth != b.depth) return a.depth < b.depth;
     return a.kind < b.kind;

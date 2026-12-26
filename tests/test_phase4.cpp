@@ -171,7 +171,9 @@ void testTextAndCameraDraw() {
   g_snap.clear();
   g_time = 0;
   Pyxora g("test", 320, 240);
-  CHECK(std::fabs(g.textWidth("AB", 2) - 22.f) < 0.001f);
+  // Police vectorielle : largeur proche de l'ancienne police 5x7, sans lui etre identique.
+  CHECK(g.textWidth("AB", 2) > 18.f && g.textWidth("AB", 2) < 26.f);
+  CHECK(g.textWidth("A", 2) < g.textWidth("AB", 2));
   CHECK(g.textWidth("", 2) == 0.f);
   Canvas px = sprite({"r"});
   SpriteSheet s = makeSheet(px, 1, 1);
@@ -190,8 +192,18 @@ void testTextAndCameraDraw() {
     auto at = [&](int x, int y) { return g_snap[size_t(y) * g_snapW + x]; };
     CHECK(at(5, 10) == rgb(235, 64, 52).pack());
     CHECK(at(10, 10) != rgb(235, 64, 52).pack());
-    // "AB" centre en 100 : largeur 22, depart x = 89.
-    CHECK(at(89, 52) == colors::white.pack());
+    // "AB" centre en 100 : pixels clairs bien centres + niveaux intermediaires (anti-aliasing).
+    int minX = 320, maxX = -1, minY = 240, maxY = -1, pleins = 0, lisses = 0;
+    for (int y = 40; y < 70; ++y)
+      for (int x = 70; x < 130; ++x) {
+        uint32_t c = at(x, y);
+        if (c == colors::white.pack()) { ++pleins; minX = std::min(minX, x); maxX = std::max(maxX, x); minY = std::min(minY, y); maxY = std::max(maxY, y); }
+        else if (c != colors::black.pack()) ++lisses;
+      }
+    CHECK(pleins > 20);
+    CHECK(lisses > 10);
+    CHECK(minX < 100 && maxX >= 100 && minY >= 46 && maxY <= 65);
+    CHECK(std::fabs((minX + maxX) * 0.5f - 99.5f) < 4.5f);
     CHECK(at(80, 52) == colors::black.pack());
   }
 }

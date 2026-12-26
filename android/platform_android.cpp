@@ -39,10 +39,13 @@ class AndroidPlatform : public Platform {
       lastVol_ = in.volCursor;
       if (g_env && g_obj && g_setVol) g_env->CallVoidMethod(g_obj, g_setVol, (jboolean)in.volCursor);
     }
+    bool pressNow = false;
+    float pressX = 0, pressY = 0;
     {
       std::lock_guard<std::mutex> lk(g_touchMu);
       for (const auto& e : g_touchQ) {
         if (e.action == 0) {
+          if (!pressNow) { pressNow = true; pressX = e.x; pressY = e.y; }
           bool found = false;
           for (auto& t : touches_) if (t.id == e.id) { t.x = e.x; t.y = e.y; found = true; break; }
           if (!found) touches_.push_back({e.id, e.x, e.y});
@@ -66,6 +69,10 @@ class AndroidPlatform : public Platform {
     if (in.touchCount > 0) {
       in.mouse[0] = true;
       in.mx = int(touches_[0].x); in.my = int(touches_[0].y);
+    } else if (pressNow) {
+      // Appui bref relache avant le poll : on garde un clic pour ce tick.
+      in.mouse[0] = true;
+      in.mx = int(pressX); in.my = int(pressY);
     } else {
       in.mouse[0] = false;
     }

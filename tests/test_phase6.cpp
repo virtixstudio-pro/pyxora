@@ -141,7 +141,8 @@ void testLoaders() {
   // Erreurs d'en-tete.
   CHECK(!vm.loadBytes(makeGame(quit.c, 0x1000, 1, true), &why));
   CHECK(why == "SIGNATURE GPXG ABSENTE");
-  CHECK(!vm.loadBytes(makeGame(quit.c, 0x1000, 2), &why));
+  CHECK(!vm.loadBytes(makeGame(quit.c, 0x1000, 3), &why));
+  CHECK(vm.loadBytes(makeGame(quit.c, 0x1000, 2), &why));
   CHECK(!vm.loadBytes(makeGame(quit.c, 0x2000), &why));
   CHECK(vm.loadBytes(raw, &why));
 
@@ -314,7 +315,7 @@ void testSettings() {
   Settings old;
   CHECK(old.deserialize("PYXSET 1\nMASTER 50.0\nSFX 24.0\nMUTE 0\nFPS 1\nPAD 105.0\nPADLEFT 1\n"));
   CHECK(old.master == 50.f && old.padScale == 105.f && old.padLeft);
-  CHECK(old.speed == 1 && !old.scanlines && !old.smooth && old.showPad);
+  CHECK(old.speed == 1 && !old.scanlines && old.smooth && old.showPad);
   CHECK(!old.deserialize("AUTRE 1\n"));
   CHECK(!old.deserialize(""));
 

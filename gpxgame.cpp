@@ -4,10 +4,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
 #include "gpx_demo.hpp"
+#include "gpxv_demo.hpp"
 #include "pyxora_gpx.hpp"
 #include "pyxora_settings_ui.hpp"
 #include "pyxora_ui.hpp"
@@ -29,11 +31,13 @@ int main() {
   Settings settings;
   settings.load(g, "settings.cfg");
   gpx::Vm vm;
+  gpx::VideoGpx video;
+  bool isVideo = false;
   std::vector<uint8_t> gameBytes, lastBytes = g.readFile(g.dataPath("last_gpx.bin"));
   std::string gameName = "JEU", lastName = g.readText(g.dataPath("last_gpx.txt"));
   if (lastName.empty()) lastName = "DERNIER JEU";
   bool hasLast = !lastBytes.empty();
-  bool loaded = false, importPending = false, showSettings = false, showHelp = false;
+  bool loaded = false, importPending = false, showSettings = false;
   float fpsSmooth = 60.f, statusT = 0;
   std::string status;
   auto setStatus = [&](const std::string& s, float t = 3.f) {
@@ -43,10 +47,17 @@ int main() {
 
   auto loadGame = [&](const std::vector<uint8_t>& bytes, const std::string& name) -> bool {
     std::string why;
-    if (!vm.loadBytes(bytes, &why)) {
+    bool vid = bytes.size() >= 4 && std::memcmp(bytes.data(), "GPXV", 4) == 0;
+    if (vid) {
+      if (!video.loadBytes(bytes, &why)) {
+        setStatus("ERREUR: " + why, 4.f);
+        return false;
+      }
+    } else if (!vm.loadBytes(bytes, &why)) {
       setStatus("ERREUR: " + why, 4.f);
       return false;
     }
+    isVideo = vid;
     gameBytes = bytes;
     gameName = name.empty() ? "JEU" : name;
     loaded = true;
@@ -56,15 +67,22 @@ int main() {
     g.writeFile(g.dataPath("last_gpx.bin"), bytes);
     g.writeText(g.dataPath("last_gpx.txt"), gameName);
     showSettings = false;
-    showHelp = false;
-    setStatus("JEU CHARGE");
+    setStatus(vid ? "VIDEO CHARGE" : "JEU CHARGE");
     return true;
+  };
+  auto reloadCurrent = [&]() {
+    if (isVideo) {
+      std::string why;
+      video.loadBytes(gameBytes, &why);
+    } else {
+      vm.loadBytes(gameBytes, nullptr);
+    }
   };
 
   auto beginImport = [&]() {
     if (g.requestImport()) {
       importPending = true;
-      setStatus("CHOISIR UN JEU GPX", 6.f);
+      setStatus("CHOISIR UN FICHIER", 6.f);
       return;
     }
     // Repli bureau / test : fichiers a la racine.
@@ -74,7 +92,7 @@ int main() {
       std::vector<uint8_t> b = g.readFile(n);
       if (!b.empty() && loadGame(b, n)) return;
     }
-    setStatus("AUCUN FICHIER (import.xv/.pgx/.gpxg/.zip)", 4.f);
+    setStatus("AUCUN FICHIER A CHARGER", 4.f);
   };
 
   auto pollImport = [&]() {
@@ -103,106 +121,85 @@ int main() {
     g.clear(rgb(10, 12, 20));
 
     imguiBegin(g);
-    const bool overlay = showSettings || showHelp;
+    const bool overlay = showSettings;
     bool testSound = false, settingsChanged = false, closeSettings = false;
 
-    if (showHelp) {
-      // ------------------------------------------------------- AIDE
-      g.rect(0, 0, W, 44, rgb(16, 18, 26));
-      g.text(16, 12, "AIDE / FORMAT GPX", theme().texte, 2);
-      if (button(g, "RETOUR", 820, 6, 124, 32) && !showSettings) showHelp = false;
-      g.text(40, 64, "EN-TETE GPXG (petit-boutiste)", theme().accent, 2);
-      g.text(40, 92, "0x00  4 octets  GPXG", theme().texte, 2);
-      g.text(40, 116, "0x04  u16  version = 1", theme().texte, 2);
-      g.text(40, 140, "0x06  u32  adresse d'entree", theme().texte, 2);
-      g.text(40, 164, "0x0A  u32  taille du code en octets", theme().texte, 2);
-      g.text(40, 188, "0x0E  code (instructions u32)", theme().texte, 2);
-      g.text(40, 224, "SYSCALLS (r2 = numero)", theme().accent, 2);
-      g.text(40, 252, "1  couleur(r4 r5 r6)", theme().texte, 2);
-      g.text(40, 276, "2  rectangle(r4 x r5 y r6 w r7 h)", theme().texte, 2);
-      g.text(40, 300, "3  fin d'image (60 Hz)", theme().texte, 2);
-      g.text(40, 324, "4  entrees -> r2", theme().texte, 2);
-      g.text(40, 348, "5  effacer l'ecran", theme().texte, 2);
-      g.text(40, 372, "7  afficher r4", theme().texte, 2);
-      g.text(40, 396, "10 quitter", theme().texte, 2);
-      g.rect(520, 60, 2, 400, rgb(44, 50, 72));
-      g.text(548, 64, "ENTREES (syscall 4)", theme().accent, 2);
-      g.text(548, 96, "1  GAUCHE", theme().texte, 2);
-      g.text(548, 120, "2  DROITE", theme().texte, 2);
-      g.text(548, 144, "4  HAUT / SAUT / A", theme().texte, 2);
-      g.text(548, 168, "8  BAS", theme().texte, 2);
-      g.text(548, 192, "16 B", theme().texte, 2);
-      g.text(548, 216, "32 Z", theme().texte, 2);
-      g.text(548, 256, "MANETTE", theme().accent, 2);
-      g.text(548, 284, "Joystick = directions", theme().texte, 2);
-      g.text(548, 308, "A = saut (bit 4)", theme().texte, 2);
-      g.text(548, 332, "B = bit 16", theme().texte, 2);
-      g.text(548, 356, "Z = bit 32", theme().texte, 2);
-      g.text(548, 396, "FICHIERS", theme().accent, 2);
-      g.text(548, 424, "GPXG brut : .gpxg .pgx .xv .bin", theme().discret, 1);
-      g.text(548, 444, "XVG1 : 'XVG1' + u32 taille + GPXG", theme().discret, 1);
-      g.text(548, 464, "ZIP : .xv ou .pgx ou GPXG dedans", theme().discret, 1);
-    } else if (!loaded) {
+    if (!loaded) {
       // ------------------------------------------------------- ACCUEIL
-      for (int i = 0; i < 18; ++i) {
-        float t = float(i) / 17.f;
-        g.rect(0, i * 30, W, 31, Color{uint8_t(20 - 11 * t), uint8_t(26 - 14 * t), uint8_t(44 - 24 * t), 255});
-      }
-      g.text(54, 40, "GPX GAME", theme().texte, 5);
-      g.rect(54, 96, 250, 4, theme().accent);
-      g.text(56, 112, "EMULATEUR GPX", theme().accent, 2);
-      g.text(56, 136, "XV  -  ZIP  -  PGX  -  BRUT GPXG", theme().discret, 2);
-      if (button(g, "CHARGER UN JEU", 56, 166, 300, 44) && !overlay) beginImport();
-      if (button(g, "CONTINUER", 56, 216, 300, 44) && !overlay) {
+      vgradient(g, 0, 0, W, H, rgb(19, 24, 46), rgb(8, 10, 18));
+      g.canvas()->circleAA(90.f, 500.f, 290.f, rgb(62, 108, 232, 22));
+      g.canvas()->circleAA(880.f, 60.f, 250.f, rgb(132, 92, 230, 18));
+      g.text(54, 36, "GPX GAME", theme().texte, 5);
+      roundRect(g, 56, 94, 76, 4, 2, theme().accent);
+      g.text(56, 108, "JEUX ET VIDEOS GPX", theme().discret, 2);
+      if (button(g, "CHARGER UN JEU", 56, 166, 310, 44) && !overlay) beginImport();
+      if (button(g, "CONTINUER", 56, 218, 310, 44) && !overlay) {
         if (hasLast) {
           if (loadGame(lastBytes, lastName)) setStatus("DERNIER JEU RELANCE");
         } else setStatus("AUCUN DERNIER JEU", 2.f);
       }
-      if (button(g, "JEU DEMO", 56, 266, 300, 44) && !overlay) {
-        if (loadGame(gpxDemoGame(), "DEMO GPX")) setStatus("DEMO CHARGE");
+      if (button(g, "JEU DEMO", 56, 270, 310, 44) && !overlay) {
+        if (loadGame(gpxDemoGame(), "DEMO")) setStatus("DEMO CHARGE");
       }
-      if (button(g, "PARAMETRES", 56, 316, 300, 44) && !overlay) showSettings = true;
-      if (button(g, "AIDE FORMAT", 56, 366, 300, 44) && !overlay) showHelp = true;
+      if (button(g, "PARAMETRES", 56, 322, 310, 44) && !overlay) showSettings = true;
+      if (button(g, "VIDEO DEMO", 56, 374, 310, 44) && !overlay) {
+        if (loadGame(gpxvDemoVideo(), "VIDEO DEMO")) setStatus("VIDEO CHARGE");
+      }
       if (statusT > 0)
-        g.text(56, 424, truncateText(status, 42), colors::yellow, 2);
-      g.text(56, 460, "A SAUT  B ACTION  Z ACTION 2", theme().discret, 1);
-      g.text(56, 478, "SIGNATURE GPXG  -  320x180  -  1 MIO", theme().discret, 1);
-      g.text(56, 496, "CHARGE .XV  .ZIP  .PGX  OU BRUT", theme().discret, 1);
+        g.text(56, 438, truncateText(status, 42), colors::yellow, 2);
 
-      roundRect(g, 422, 160, 500, 332, 16, rgb(5, 6, 9));
-      roundRect(g, 418, 154, 500, 332, 16, rgb(24, 28, 44));
-      g.text(438, 168, "SIGNATURE D'UN JEU GPX", theme().texte, 2);
-      g.text(438, 200, "0x00  GPXG  (47 50 58 47)", theme().accent, 2);
-      g.text(438, 226, "0x04  version 1  (u16)", theme().texte, 2);
-      g.text(438, 252, "0x06  entree  (u32)", theme().texte, 2);
-      g.text(438, 278, "0x0A  taille code  (u32)", theme().texte, 2);
-      g.text(438, 304, "0x0E  instructions  (u32)", theme().texte, 2);
-      g.rect(438, 336, 456, 2, rgb(44, 50, 72));
-      g.text(438, 350, "MEMOIRE 1 MIO  -  BASE 0x1000", theme().discret, 2);
-      g.text(438, 374, "ECRAN 320x180  -  IMAGE 3x", theme().discret, 2);
-      g.text(438, 398, "SYSCALLS 1..5, 7, 10", theme().discret, 2);
-      g.text(438, 422, "ENTREES 1 G  2 D  4 SAUT  8 BAS", theme().discret, 2);
-      g.text(438, 446, "16 B  32 Z  (B/Z optionnels)", theme().discret, 2);
-      g.text(438, 470, "CONTENEUR XVG1 = XVG1 + u32 + GPXG", theme().discret, 1);
+      // Carte de droite : presentation lisse, sans grille ni pixel art.
+      roundRect(g, 434, 148, 490, 358, 22, rgb(0, 0, 0, 70));
+      roundRect(g, 430, 138, 490, 358, 22, rgb(54, 64, 98));
+      roundRect(g, 431, 139, 488, 356, 21, rgb(26, 31, 49));
+      g.text(456, 158, "SALON DE JEU", theme().texte, 2);
+      roundRect(g, 814, 156, 78, 28, 14, rgb(48, 62, 104));
+      g.textCentered(853, 163, "GPX", rgb(174, 200, 255), 2);
+
+      // Ecran d'apercu arrondi avec bouton lecture vectoriel.
+      roundRect(g, 456, 198, 438, 172, 14, rgb(10, 14, 26));
+      roundRect(g, 460, 202, 430, 164, 11, rgb(18, 26, 50));
+      g.canvas()->circleAA(675.f, 284.f, 82.f, rgb(82, 128, 240, 20));
+      g.canvas()->circleAA(675.f, 284.f, 52.f, rgb(98, 152, 255, 42));
+      g.canvas()->circleAA(675.f, 284.f, 34.f, rgb(98, 152, 255));
+      g.canvas()->circleAA(675.f, 280.f, 26.f, rgb(255, 255, 255, 26));
+      const float play[] = {668.f, 270.f, 668.f, 298.f, 690.f, 284.f};
+      g.canvas()->polygonAA(play, 3, rgb(255, 255, 255));
+
+      g.textCentered(675, 390, "APPUYEZ SUR CHARGER UN JEU", theme().discret, 2);
+      const Color dots[3] = {theme().accent, rgb(250, 214, 72), rgb(92, 220, 232)};
+      const char* acts[3] = {"A : TIRER", "B : DASH", "Z : CHOC"};
+      float ax[3] = {468.f, 616.f, 764.f};
+      for (int i = 0; i < 3; ++i) {
+        g.canvas()->circleAA(ax[i] + 5.f, 429.f, 5.f, dots[i]);
+        g.text(ax[i] + 18.f, 422, acts[i], theme().texte, 2);
+      }
+      g.textCentered(675, 456, "JOYSTICK POUR DEPLACER", theme().discret, 2);
+      g.textCentered(675, 478, "SAUVEGARDE AUTOMATIQUE", rgb(112, 122, 150), 1);
     } else {
       // ------------------------------------------------------- EMULATION
       uint32_t mask = 0;
       float ax = g.axisX(), ay = g.axisY();
-      if (ax < -0.35f) mask |= 1;
-      if (ax > 0.35f) mask |= 2;
-      if (ay < -0.35f) mask |= 4;
-      if (ay > 0.35f) mask |= 8;
-      if (g.action(0)) mask |= 4;
-      if (g.action(1)) mask |= 16;
-      if (g.action(2)) mask |= 32;
+      if (ax < -0.35f) mask |= 1 | 256;
+      if (ax > 0.35f) mask |= 2 | 512;
+      if (ay < -0.35f) mask |= 4 | 64;
+      if (ay > 0.35f) mask |= 8 | 128;
+      if (g.action(0)) mask |= 4 | 1024;
+      if (g.action(1)) mask |= 16 | 2048;
+      if (g.action(2)) mask |= 32 | 4096;
 
-      if (!showSettings && !vm.exited && vm.err.empty()) {
-        for (int i = 0; i < settings.speed; ++i) {
-          if (!vm.runFrame(mask)) break;
-          if (vm.exited) break;
+      if (!showSettings) {
+        if (isVideo) {
+          video.update(dt);
+        } else if (!vm.exited && vm.err.empty()) {
+          for (int i = 0; i < settings.speed; ++i) {
+            if (!vm.runFrame(mask)) break;
+            if (vm.exited) break;
+          }
         }
       }
-      vm.draw(*g.canvas(), 0, 0, 3, settings.smooth, settings.scanlines);
+      if (isVideo) video.draw(*g.canvas(), 0, 0, 3, settings.smooth, settings.scanlines);
+      else vm.draw(*g.canvas(), 0, 0, 3, settings.smooth, settings.scanlines);
 
       // Petite barre de menu toujours accessible.
       if (button(g, "MENU", 8, 6, 76, 28) && !overlay) showSettings = true;
@@ -215,12 +212,12 @@ int main() {
         g.text(W - int(g.textWidth(fb, 1)) - 12, H - 18, fb, rgb(210, 216, 232), 1);
       }
 
-      if (!showSettings && (vm.exited || !vm.err.empty())) {
+      if (!showSettings && !isVideo && (vm.exited || !vm.err.empty())) {
         g.rect(0, 0, W, H, rgb(6, 8, 14, 170));
         roundRect(g, 292, 152, 376, 236, 18, rgb(5, 6, 9, 225));
         roundRect(g, 290, 148, 376, 236, 18, rgb(24, 28, 44, 252));
         if (!vm.err.empty()) {
-          g.textCentered(478, 174, "ERREUR GPX", colors::red, 3);
+          g.textCentered(478, 174, "ERREUR", colors::red, 3);
           g.textCentered(478, 214, truncateText(vm.err, 34), theme().texte, 2);
           char pc[40];
           std::snprintf(pc, sizeof pc, "PC %04X", int(vm.pc));
@@ -230,7 +227,7 @@ int main() {
           g.textCentered(478, 216, "MERCI D'AVOIR JOUE", theme().texte, 2);
         }
         if (button(g, "REJOUER", 314, 300, 150, 44)) {
-          vm.loadBytes(gameBytes, nullptr);
+          reloadCurrent();
           setStatus("");
         }
         if (button(g, "ACCUEIL", 492, 300, 150, 44)) {
@@ -254,7 +251,7 @@ int main() {
           if (ImGui::Button("REPRENDRE", ImVec2(150, 34))) closeSettings = true;
           ImGui::SameLine();
           if (ImGui::Button("RECOMMENCER", ImVec2(170, 34))) {
-            vm.loadBytes(gameBytes, nullptr);
+            reloadCurrent();
             closeSettings = true;
           }
           ImGui::SameLine();
@@ -266,6 +263,7 @@ int main() {
           if (ImGui::Button("ACCUEIL", ImVec2(130, 34))) {
             closeSettings = true;
             loaded = false;
+            isVideo = false;
           }
           ImGui::Separator();
         }
@@ -292,7 +290,7 @@ int main() {
 
     imguiRender(g);
 
-    if (loaded && !showHelp && !showSettings && settings.showPad && !vm.exited && vm.err.empty()) {
+    if (loaded && !showSettings && settings.showPad && !isVideo && !vm.exited && vm.err.empty()) {
       g.touchPad(true);
       g.touchControls(false);
     } else {
