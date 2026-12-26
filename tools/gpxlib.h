@@ -45,6 +45,43 @@ static inline void gpx_quit(void) {
   register int v0 asm("$2") = 10;
   asm volatile("syscall" : "+r"(v0) :: "$8","$9","$10","$11","$12","$13","$14","$15","$24","$25","memory");
 }
+// GPU virtuel (couleur courante de gpx_color). Les calculs sont faits par
+// l'emulateur : ils ne consomment pas le budget d'instructions du jeu.
+static inline void gpx_line(int x0, int y0, int x1, int y1) {
+  register int v0 asm("$2") = 11;
+  register int a0 asm("$4") = x0;
+  register int a1 asm("$5") = y0;
+  register int a2 asm("$6") = x1;
+  register int a3 asm("$7") = y1;
+  asm volatile("syscall" : "+r"(v0) : "r"(a0), "r"(a1), "r"(a2), "r"(a3)
+               : "$8","$9","$10","$11","$12","$13","$14","$15","$24","$25","memory");
+}
+static inline void gpx_tri(int x0, int y0, int x1, int y1, int x2, int y2) {
+  int v[6] = {x0, y0, x1, y1, x2, y2};
+  register int v0 asm("$2") = 12;
+  register const int* a0 asm("$4") = v;
+  asm volatile("syscall" : "+r"(v0) : "r"(a0)
+               : "$8","$9","$10","$11","$12","$13","$14","$15","$24","$25","memory");
+}
+// Sprite : { largeur_lo, largeur_hi, hauteur_lo, hauteur_hi, pixels RGB332... }
+// (octet 0 = transparent). flags : 1 = miroir, (echelle << 8).
+static inline void gpx_sprite(const void* spr, int x, int y, int flags) {
+  register int v0 asm("$2") = 13;
+  register const void* a0 asm("$4") = spr;
+  register int a1 asm("$5") = x;
+  register int a2 asm("$6") = y;
+  register int a3 asm("$7") = flags;
+  asm volatile("syscall" : "+r"(v0) : "r"(a0), "r"(a1), "r"(a2), "r"(a3)
+               : "$8","$9","$10","$11","$12","$13","$14","$15","$24","$25","memory");
+}
+static inline void gpx_circle(int cx, int cy, int rad) {
+  register int v0 asm("$2") = 14;
+  register int a0 asm("$4") = cx;
+  register int a1 asm("$5") = cy;
+  register int a2 asm("$6") = rad;
+  asm volatile("syscall" : "+r"(v0) : "r"(a0), "r"(a1), "r"(a2)
+               : "$8","$9","$10","$11","$12","$13","$14","$15","$24","$25","memory");
+}
 // Sauvegarde du jeu (4096 octets max, un fichier par jeu).
 // gpx_save_load : renvoie le nombre d'octets lus (0 = pas de sauvegarde).
 static inline int gpx_save_load(void* dst, int n) {

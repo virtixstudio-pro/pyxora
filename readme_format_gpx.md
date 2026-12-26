@@ -42,8 +42,18 @@ le resultat eventuel revient dans `r2`.
 | 5 | efface l'ecran avec la couleur courante |
 | 7 | affiche `r4` (sans effet dans l'emulateur) |
 | 10 | quitte le jeu |
+| 11 | ligne : `r4` x0, `r5` y0, `r6` x1, `r7` y1 (couleur courante) |
+| 12 | triangle plein : `r4` = adresse de 6 `int32` (x0 y0 x1 y1 x2 y2) |
+| 13 | sprite : `r4` adresse, `r5` x, `r6` y, `r7` options |
+| 14 | cercle plein : `r4` centre x, `r5` centre y, `r6` rayon (512 max) |
 | 20 | charge la sauvegarde : `r4` adresse, `r5` taille (4096 max) -> `r2` octets lus (0 si aucune) |
 | 21 | ecrit la sauvegarde : `r4` adresse, `r5` taille (4096 max) -> `r2` = 1 si ecrite |
+
+GPU virtuel : les syscalls 11 a 14 sont executes en natif par l'emulateur et ne
+consomment pas le budget d'instructions. Format d'un sprite : `u16` largeur,
+`u16` hauteur, puis largeur x hauteur octets RGB332 (l'octet 0 est transparent).
+Options du syscall 13 : bit 0 = miroir horizontal, bits 8 a 11 = echelle (0 ou 1
+= x1, jusqu'a 15). En C : `gpx_line`, `gpx_tri`, `gpx_sprite`, `gpx_circle`.
 
 Les sauvegardes sont dans `GPXGame/saves/<jeu>.sav` (un fichier par jeu).
 En C : `gpx_save_load(&donnees, sizeof donnees)` et `gpx_save_write(&donnees, sizeof donnees)`.

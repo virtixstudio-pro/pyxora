@@ -318,3 +318,10 @@ octets max). Le fichier est `GPXGame/saves/<jeu>.sav`, un par jeu. Voir
 Recupere le depot (git pull), compile `gpxgame` dans `build_termux/` et copie
 le binaire dans `~/storage/downloads/GPX/` (ou `~/GPX/` sans acces au stockage),
 en supprimant l'ancien. Le dossier `build/` n'est pas utilise.
+
+### GPU virtuel
+
+Syscalls 11 a 14 : ligne, triangle plein, sprite RGB332 (miroir, echelle) et
+cercle plein, dessines en natif par l'emulateur. Ils rendent possibles la 3D
+filaire, les polygones plats et les jeux a beaucoup de sprites. Demo :
+`games/gpu_demo/main.c`.
