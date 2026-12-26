@@ -45,6 +45,25 @@ static inline void gpx_quit(void) {
   register int v0 asm("$2") = 10;
   asm volatile("syscall" : "+r"(v0) :: "$8","$9","$10","$11","$12","$13","$14","$15","$24","$25","memory");
 }
+// Sauvegarde du jeu (4096 octets max, un fichier par jeu).
+// gpx_save_load : renvoie le nombre d'octets lus (0 = pas de sauvegarde).
+static inline int gpx_save_load(void* dst, int n) {
+  register int v0 asm("$2") = 20;
+  register void* a0 asm("$4") = dst;
+  register int a1 asm("$5") = n;
+  asm volatile("syscall" : "+r"(v0) : "r"(a0), "r"(a1)
+               : "$8","$9","$10","$11","$12","$13","$14","$15","$24","$25","memory");
+  return v0;
+}
+// gpx_save_write : renvoie 1 si la sauvegarde est ecrite.
+static inline int gpx_save_write(const void* src, int n) {
+  register int v0 asm("$2") = 21;
+  register const void* a0 asm("$4") = src;
+  register int a1 asm("$5") = n;
+  asm volatile("syscall" : "+r"(v0) : "r"(a0), "r"(a1)
+               : "$8","$9","$10","$11","$12","$13","$14","$15","$24","$25","memory");
+  return v0;
+}
 static inline void gpx_print(int v) {
   register int v0 asm("$2") = 7;
   register int a0 asm("$4") = v;

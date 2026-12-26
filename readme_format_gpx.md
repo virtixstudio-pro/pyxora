@@ -42,6 +42,11 @@ le resultat eventuel revient dans `r2`.
 | 5 | efface l'ecran avec la couleur courante |
 | 7 | affiche `r4` (sans effet dans l'emulateur) |
 | 10 | quitte le jeu |
+| 20 | charge la sauvegarde : `r4` adresse, `r5` taille (4096 max) -> `r2` octets lus (0 si aucune) |
+| 21 | ecrit la sauvegarde : `r4` adresse, `r5` taille (4096 max) -> `r2` = 1 si ecrite |
+
+Les sauvegardes sont dans `GPXGame/saves/<jeu>.sav` (un fichier par jeu).
+En C : `gpx_save_load(&donnees, sizeof donnees)` et `gpx_save_write(&donnees, sizeof donnees)`.
 
 ### Entrees (syscall 4)
 

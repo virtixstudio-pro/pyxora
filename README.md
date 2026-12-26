@@ -303,3 +303,10 @@ et leurs sous-dossiers directs) les fichiers `.gpxg`, `.pgx`, `.xv` et `.gpxv`
 dont la signature est valide, et les copie dans `GPXGame/games/` ou
 `GPXGame/videos/`. Les `.zip` sont ignores, et un fichier deja copie (meme
 nom) n'est jamais recopie.
+
+### Sauvegardes
+
+Deux syscalls permettent aux jeux de sauvegarder (20 = lire, 21 = ecrire, 4096
+octets max). Le fichier est `GPXGame/saves/<jeu>.sav`, un par jeu. Voir
+`readme_format_gpx.md` et `gpx_save_load` / `gpx_save_write` dans
+`tools/gpxlib.h`.

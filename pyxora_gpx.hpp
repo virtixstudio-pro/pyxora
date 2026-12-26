@@ -326,6 +326,7 @@ struct Vm {
   std::string err;
   uint32_t errAddr = 0;
   uint32_t input = 0;
+  std::string savePath;  // fichier de sauvegarde du jeu en cours (vide = aucune)
 
   Vm() : mem(MEMSZ, 0), fb(size_t(GW * GH), 0xFF000000u) {}
   void reset() {
@@ -415,6 +416,26 @@ struct Vm {
         break;
       }
       case 7: break;
+      case 20: {  // charge la sauvegarde : r4 adresse, r5 taille (4096 max) -> r2 octets lus
+        uint32_t a = r[4], n = std::min<uint32_t>(r[5], 4096);
+        r[2] = 0;
+        if (savePath.empty() || n == 0 || !inRange(a, n)) break;
+        if (FILE* f = std::fopen(savePath.c_str(), "rb")) {
+          r[2] = uint32_t(std::fread(&mem[a], 1, n, f));
+          std::fclose(f);
+        }
+        break;
+      }
+      case 21: {  // ecrit la sauvegarde : r4 adresse, r5 taille (4096 max) -> r2 = 1 si ok
+        uint32_t a = r[4], n = std::min<uint32_t>(r[5], 4096);
+        r[2] = 0;
+        if (savePath.empty() || n == 0 || !inRange(a, n)) break;
+        if (FILE* f = std::fopen(savePath.c_str(), "wb")) {
+          r[2] = std::fwrite(&mem[a], 1, n, f) == n ? 1u : 0u;
+          std::fclose(f);
+        }
+        break;
+      }
       case 10: exited = true; break;
       default: fail("appel systeme inconnu", r[2]); break;
     }

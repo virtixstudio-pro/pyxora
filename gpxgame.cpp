@@ -251,6 +251,13 @@ int main() {
     g.writeFile(g.dataPath("last_gpx.bin"), bytes);
     g.writeText(g.dataPath("last_gpx.txt"), gameName);
     addRecent(g, recents, gameName, bytes, vid, openingFile);
+    {
+      std::string stem = openingFile.empty() ? slugify(gameName)
+                                             : openingFile.substr(openingFile.find('/') + 1);
+      size_t dot = stem.rfind('.');
+      if (dot != std::string::npos) stem = stem.substr(0, dot);
+      vm.savePath = vid ? "" : libPath(g, "saves/" + stem + ".sav");
+    }
     showSettings = false;
     setStatus(vid ? "VIDEO CHARGE" : "JEU CHARGE");
     return true;
