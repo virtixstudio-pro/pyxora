@@ -310,3 +310,11 @@ Deux syscalls permettent aux jeux de sauvegarder (20 = lire, 21 = ecrire, 4096
 octets max). Le fichier est `GPXGame/saves/<jeu>.sav`, un par jeu. Voir
 `readme_format_gpx.md` et `gpx_save_load` / `gpx_save_write` dans
 `tools/gpxlib.h`.
+
+## Compiler (Termux)
+
+    bash build.sh
+
+Recupere le depot (git pull), compile `gpxgame` dans `build_termux/` et copie
+le binaire dans `~/storage/downloads/GPX/` (ou `~/GPX/` sans acces au stockage),
+en supprimant l'ancien. Le dossier `build/` n'est pas utilise.

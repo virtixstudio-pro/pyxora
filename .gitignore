@@ -4,3 +4,4 @@ build/
 *.apk
 *.so
 android/out_gpxgame/
+build_termux/
