@@ -1,7 +1,13 @@
 // Copyright (c) 2026 VIRTIX STUDIO. Tous droits réservés.
 // GPX Game : emulateur GPX (jeux .gpxg / .pgx / .xv / .zip / brut GPXG)
 // avec pad virtuel A/B/Z + joystick et parametres ImGui.
+#include <dirent.h>
+#include <sys/stat.h>
+
 #include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -24,12 +30,187 @@ std::string truncateText(const std::string& s, size_t n) {
   return s.size() <= n ? s : s.substr(0, n);
 }
 
+struct Recent {
+  std::string file, name;
+  bool video() const { return file.compare(0, 7, "videos/") == 0; }
+};
+
+std::string libPath(Pyxora& g, const std::string& rel) {
+  return g.dataPath("GPXGame/" + rel);
+}
+
+std::string slugify(const std::string& s) {
+  std::string o;
+  for (char c : s) {
+    unsigned char u = static_cast<unsigned char>(c);
+    if (std::isalnum(u)) o += static_cast<char>(std::tolower(u));
+    else if (!o.empty() && o.back() != '_') o += '_';
+  }
+  while (!o.empty() && o.back() == '_') o.pop_back();
+  if (o.empty()) o = "jeu";
+  return o.substr(0, 32);
+}
+
+std::string shortHash(const std::vector<uint8_t>& b) {
+  uint32_t h = 2166136261u;
+  for (uint8_t c : b) h = (h ^ c) * 16777619u;
+  char buf[16];
+  std::snprintf(buf, sizeof buf, "%06X", static_cast<unsigned>(h & 0xFFFFFF));
+  return buf;
+}
+
+void ensureTree(Pyxora& g) {
+  const char* dirs[] = {"", "games", "videos", "saves", "config"};
+  for (const char* d : dirs) mkdir(libPath(g, d).c_str(), 0755);
+  if (g.readText(libPath(g, "config/init.cfg")).empty())
+    g.writeText(libPath(g, "config/init.cfg"), "version=1\n");
+}
+
+std::vector<Recent> loadRecent(Pyxora& g) {
+  std::vector<Recent> out;
+  std::string t = g.readText(libPath(g, "recent.txt"));
+  size_t p = 0;
+  while (p < t.size()) {
+    size_t e = t.find('\n', p);
+    if (e == std::string::npos) e = t.size();
+    std::string line = t.substr(p, e - p);
+    p = e + 1;
+    size_t a = line.find('|');
+    if (a == std::string::npos || a == 0) continue;
+    out.push_back({line.substr(0, a), line.substr(a + 1)});
+  }
+  return out;
+}
+
+void saveRecent(Pyxora& g, const std::vector<Recent>& r) {
+  std::string t;
+  for (const Recent& e : r) t += e.file + "|" + e.name + "\n";
+  g.writeText(libPath(g, "recent.txt"), t);
+}
+
+void addRecent(Pyxora& g, std::vector<Recent>& r, const std::string& name,
+               const std::vector<uint8_t>& bytes, bool video, const std::string& existing) {
+  std::string file = existing;
+  if (file.empty()) {
+    file = std::string(video ? "videos/" : "games/") + slugify(name) + (video ? ".gpxv" : ".gpxg");
+    g.writeFile(libPath(g, file), bytes);
+  }
+  r.erase(std::remove_if(r.begin(), r.end(), [&](const Recent& e) { return e.file == file; }),
+          r.end());
+  r.insert(r.begin(), Recent{file, name});
+  if (r.size() > 8) r.erase(r.begin() + 8, r.end());
+  saveRecent(g, r);
+}
+
+void scanLibrary(Pyxora& g, std::vector<Recent>& r) {
+  const char* subs[] = {"games", "videos"};
+  for (const char* sub : subs) {
+    DIR* d = opendir(libPath(g, sub).c_str());
+    if (!d) continue;
+    while (dirent* ent = readdir(d)) {
+      std::string n = ent->d_name;
+      size_t dot = n.rfind('.');
+      if (dot == std::string::npos || dot == 0) continue;
+      std::string ext = n.substr(dot + 1);
+      for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      if (ext != "gpxg" && ext != "pgx" && ext != "xv" && ext != "gpxv") continue;
+      std::string file = std::string(sub) + "/" + n;
+      bool known = false;
+      for (const Recent& e : r) known = known || e.file == file;
+      if (!known && r.size() < 8) r.push_back({file, n.substr(0, dot)});
+    }
+    closedir(d);
+  }
+}
+
+std::string extOf(const std::string& n) {
+  size_t dot = n.rfind('.');
+  if (dot == std::string::npos || dot == 0) return "";
+  std::string e = n.substr(dot + 1);
+  for (char& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return e;
+}
+
+bool readAll(const std::string& path, std::vector<uint8_t>& out) {
+  FILE* f = std::fopen(path.c_str(), "rb");
+  if (!f) return false;
+  std::fseek(f, 0, SEEK_END);
+  long n = std::ftell(f);
+  std::fseek(f, 0, SEEK_SET);
+  if (n < 4 || n > 64L * 1024 * 1024) {
+    std::fclose(f);
+    return false;
+  }
+  out.resize(static_cast<size_t>(n));
+  bool ok = std::fread(out.data(), 1, out.size(), f) == out.size();
+  std::fclose(f);
+  return ok;
+}
+
+int kindOf(const std::string& ext, const std::vector<uint8_t>& b) {
+  auto is = [&](const char* m) { return std::memcmp(b.data(), m, 4) == 0; };
+  if ((ext == "gpxg" || ext == "pgx") && is("GPXG")) return 1;
+  if (ext == "xv" && is("XVG1")) return 1;
+  if (ext == "gpxv" && is("GPXV")) return 2;
+  return 0;
+}
+
+bool exists(const std::string& path) {
+  struct stat st;
+  return stat(path.c_str(), &st) == 0;
+}
+
+int importFolder(Pyxora& g, const std::string& dir, int depth) {
+  int copied = 0;
+  DIR* d = opendir(dir.c_str());
+  if (!d) return 0;
+  while (dirent* ent = readdir(d)) {
+    std::string n = ent->d_name;
+    if (n.empty() || n[0] == '.') continue;
+    std::string full = dir + "/" + n;
+    struct stat st;
+    if (stat(full.c_str(), &st) != 0) continue;
+    if (S_ISDIR(st.st_mode)) {
+      if (depth > 0 && n != "Android" && n != "GPXGame") copied += importFolder(g, full, depth - 1);
+      continue;
+    }
+    std::string ext = extOf(n);
+    if (ext != "gpxg" && ext != "pgx" && ext != "xv" && ext != "gpxv") continue;
+    if (exists(libPath(g, "games/" + n)) || exists(libPath(g, "videos/" + n))) continue;
+    std::vector<uint8_t> b;
+    if (!readAll(full, b)) continue;
+    int k = kindOf(ext, b);
+    if (k == 0) continue;
+    if (g.writeFile(libPath(g, std::string(k == 2 ? "videos/" : "games/") + n), b)) copied++;
+  }
+  closedir(d);
+  return copied;
+}
+
+int autoImport(Pyxora& g) {
+  std::vector<std::string> roots = {"/storage/emulated/0/Download", "/storage/emulated/0/Documents",
+                                    "/sdcard/Download", ".", libPath(g, "..")};
+  if (const char* h = std::getenv("HOME")) {
+    roots.push_back(std::string(h) + "/storage/downloads");
+    roots.push_back(std::string(h) + "/Downloads");
+  }
+  int total = 0;
+  for (const std::string& r : roots) total += importFolder(g, r, 1);
+  return total;
+}
+
 }  // namespace
 
 int main() {
   Pyxora g("GPX Game", W, H);
   Settings settings;
   settings.load(g, "settings.cfg");
+  ensureTree(g);
+  int importedCount = autoImport(g);
+  std::vector<Recent> recents = loadRecent(g);
+  scanLibrary(g, recents);
+  saveRecent(g, recents);
+  std::string openingFile;
   gpx::Vm vm;
   gpx::VideoGpx video;
   bool isVideo = false;
@@ -44,6 +225,9 @@ int main() {
     status = s;
     statusT = t;
   };
+
+  if (importedCount > 0)
+    setStatus(std::to_string(importedCount) + " FICHIER(S) IMPORTE(S)", 4.f);
 
   auto loadGame = [&](const std::vector<uint8_t>& bytes, const std::string& name) -> bool {
     std::string why;
@@ -66,6 +250,7 @@ int main() {
     lastName = gameName;
     g.writeFile(g.dataPath("last_gpx.bin"), bytes);
     g.writeText(g.dataPath("last_gpx.txt"), gameName);
+    addRecent(g, recents, gameName, bytes, vid, openingFile);
     showSettings = false;
     setStatus(vid ? "VIDEO CHARGE" : "JEU CHARGE");
     return true;
@@ -103,7 +288,7 @@ int main() {
     importPending = false;
     if (r == 1) {
       std::vector<uint8_t> b(data.begin(), data.end());
-      loadGame(b, "FICHIER IMPORTE");
+      loadGame(b, "IMPORT " + shortHash(b));
     } else {
       setStatus("IMPORT ANNULE", 2.5f);
     }
@@ -147,6 +332,24 @@ int main() {
       }
       if (statusT > 0)
         g.text(56, 438, truncateText(status, 42), colors::yellow, 2);
+      g.text(400, 130, "JEUX RECENTS", theme().discret, 2);
+      for (size_t i = 0; i < recents.size() && i < 6; i++) {
+        Recent r = recents[i];
+        std::string lab = (r.video() ? "[V] " : "") + truncateText(r.name, 28);
+        if (button(g, lab.c_str(), 400, 166 + static_cast<int>(i) * 52, 420, 44) && !overlay) {
+          std::vector<uint8_t> b = g.readFile(libPath(g, r.file));
+          if (b.empty()) {
+            recents.erase(recents.begin() + static_cast<long>(i));
+            saveRecent(g, recents);
+            setStatus("FICHIER INTROUVABLE", 3.f);
+          } else {
+            openingFile = r.file;
+            loadGame(b, r.name);
+            openingFile.clear();
+          }
+          break;
+        }
+      }
 
       // Carte de droite : presentation lisse, sans grille ni pixel art.
       roundRect(g, 434, 148, 490, 358, 22, rgb(0, 0, 0, 70));

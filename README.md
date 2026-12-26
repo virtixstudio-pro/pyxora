@@ -280,3 +280,26 @@ Exemples complets :
 
 ## Licence
 Tous droits réservés. Voir `LICENSE`.
+
+## Bibliotheque GPX Game (`GPXGame/`)
+
+Au premier lancement, GPX Game cree automatiquement (dans `Download` sur
+Android, le dossier courant sur X11) :
+
+    GPXGame/
+      games/      jeux .gpxg .pgx .xv .zip (copie de chaque jeu lance)
+      videos/     videos .gpxv
+      saves/      sauvegardes (une par jeu, a venir)
+      config/     init.cfg
+      recent.txt  liste des 8 derniers jeux
+
+L'ecran d'accueil affiche les 6 premiers sous JEUX RECENTS. Les fichiers
+deposes a la main dans `games/` ou `videos/` sont detectes au demarrage.
+
+### Import automatique
+
+Au demarrage, GPX Game cherche (dossier Download, Documents, dossier courant
+et leurs sous-dossiers directs) les fichiers `.gpxg`, `.pgx`, `.xv` et `.gpxv`
+dont la signature est valide, et les copie dans `GPXGame/games/` ou
+`GPXGame/videos/`. Les `.zip` sont ignores, et un fichier deja copie (meme
+nom) n'est jamais recopie.
