@@ -12,10 +12,14 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <map>
 #include <string>
 #include <vector>
 
+#include "gpx/demo3d.hpp"
+#include "gpx/library.hpp"
 #include "gpx/runtime.hpp"
+#include "gpx/save.hpp"
 #include "gpx_demo.hpp"
 #include "gpxv_demo.hpp"
 #include "pyxora_gpx.hpp"
@@ -53,6 +57,89 @@ struct Recent {
   std::string file, name;
   bool video() const { return file.compare(0, 7, "videos/") == 0; }
 };
+
+struct LibEntry {
+  std::string file;
+  gpx3::GameInfo info;
+};
+
+// Copie redimensionnee (bilineaire) d'une pochette dans une carte.
+void blitFit(Canvas& dst, const Canvas& src, float x, float y, float w, float h) {
+  if (src.w() <= 0 || src.h() <= 0 || w <= 0 || h <= 0) return;
+  int x0 = std::max(0, int(std::floor(x))), y0 = std::max(0, int(std::floor(y)));
+  int x1 = std::min(dst.w(), int(std::ceil(x + w))), y1 = std::min(dst.h(), int(std::ceil(y + h)));
+  for (int py = y0; py < y1; ++py) {
+    float v = ((py + 0.5f) - y) / h * src.h() - 0.5f;
+    int y0s = std::clamp(int(std::floor(v)), 0, src.h() - 1);
+    int y1s = std::min(src.h() - 1, y0s + 1);
+    float fy = std::clamp(v - std::floor(v), 0.f, 1.f);
+    for (int px = x0; px < x1; ++px) {
+      float u = ((px + 0.5f) - x) / w * src.w() - 0.5f;
+      int x0s = std::clamp(int(std::floor(u)), 0, src.w() - 1);
+      int x1s = std::min(src.w() - 1, x0s + 1);
+      float fx = std::clamp(u - std::floor(u), 0.f, 1.f);
+      uint32_t c00 = src.get(x0s, y0s), c10 = src.get(x1s, y0s);
+      uint32_t c01 = src.get(x0s, y1s), c11 = src.get(x1s, y1s);
+      auto mix = [&](int sh) {
+        float a = float((c00 >> sh) & 255), b = float((c10 >> sh) & 255);
+        float c = float((c01 >> sh) & 255), d = float((c11 >> sh) & 255);
+        float top = a + (b - a) * fx, bot = c + (d - c) * fx;
+        return uint32_t(std::clamp(top + (bot - top) * fy, 0.f, 255.f));
+      };
+      dst.put(px, py, 0xFF000000u | (mix(16) << 16) | (mix(8) << 8) | mix(0));
+    }
+  }
+}
+
+std::string saveDate(int64_t stamp) {
+  if (stamp <= 0) return "--/-- --:--";
+  std::time_t t = std::time_t(stamp);
+  std::tm tm{};
+#ifdef _WIN32
+  localtime_s(&tm, &t);
+#else
+  localtime_r(&t, &tm);
+#endif
+  char buf[32];
+  std::strftime(buf, sizeof buf, "%d/%m %H:%M", &tm);
+  return buf;
+}
+
+void drawWrapped(Pyxora& g, float x, float y, const std::string& text, int maxChars, int scale,
+                 Color c, int maxLines) {
+  size_t p = 0;
+  int line = 0;
+  while (p < text.size() && line < maxLines) {
+    while (p < text.size() && (text[p] == ' ' || text[p] == '\n')) ++p;
+    if (p >= text.size()) break;
+    size_t e = std::min(text.size(), p + size_t(maxChars));
+    if (e < text.size()) {
+      size_t sp = text.rfind(' ', e);
+      if (sp != std::string::npos && sp > p) e = sp;
+    }
+    g.text(x, y + float(line) * float(scale * 11 + 5), text.substr(p, e - p), c, scale);
+    p = e;
+    ++line;
+  }
+}
+
+void drawThumb(Pyxora& g, float x, float y, float w, float h, const gpx3::SaveSlot& s) {
+  Canvas& cv = *g.canvas();
+  if (s.thumb.empty() || s.thumbW == 0 || s.thumbH == 0) {
+    cv.roundRectAA(x, y, w, h, 6, rgb(24, 28, 44));
+    g.textCentered(x + w * 0.5f, y + h * 0.5f - 7, "VIDE", theme().discret, 2);
+    return;
+  }
+  int x0 = std::max(0, int(std::floor(x))), y0 = std::max(0, int(std::floor(y)));
+  int x1 = std::min(cv.w(), int(std::ceil(x + w))), y1 = std::min(cv.h(), int(std::ceil(y + h)));
+  for (int py = y0; py < y1; ++py) {
+    int sy = std::clamp(int((py + 0.5f - y) / h * s.thumbH), 0, int(s.thumbH) - 1);
+    for (int px = x0; px < x1; ++px) {
+      int sx = std::clamp(int((px + 0.5f - x) / w * s.thumbW), 0, int(s.thumbW) - 1);
+      cv.put(px, py, gpx3::thumbnailColor(s.thumb[size_t(sy) * s.thumbW + sx]));
+    }
+  }
+}
 
 std::string libPath(Pyxora& g, const std::string& rel) {
   return g.dataPath("GPXGame/" + rel);
@@ -144,6 +231,39 @@ void scanLibrary(Pyxora& g, std::vector<Recent>& r) {
   }
 }
 
+bool readAll(const std::string& path, std::vector<uint8_t>& out);
+
+void refreshLibrary(Pyxora& g, std::vector<LibEntry>& out) {
+  out.clear();
+  const char* subs[] = {"games", "videos"};
+  for (const char* sub : subs) {
+    DIR* d = opendir(libPath(g, sub).c_str());
+    if (!d) continue;
+    while (dirent* ent = readdir(d)) {
+      std::string n = ent->d_name;
+      size_t dot = n.rfind('.');
+      if (dot == std::string::npos || dot == 0) continue;
+      std::string ext = n.substr(dot + 1);
+      for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+      if (ext != "gpxg" && ext != "pgx" && ext != "xv" && ext != "gpx3" && ext != "gpxv") continue;
+      std::string full = libPath(g, std::string(sub) + "/" + n);
+      std::vector<uint8_t> b;
+      if (!readAll(full, b)) continue;
+      LibEntry e;
+      e.file = std::string(sub) + "/" + n;
+      std::string why;
+      if (!gpx3::inspectGame(b, e.file, e.info, &why)) continue;
+      bool inVideos = std::string(sub) == "videos";
+      if (inVideos != (e.info.kind == gpx3::GameKind::Video)) continue;
+      out.push_back(std::move(e));
+    }
+    closedir(d);
+  }
+  std::sort(out.begin(), out.end(), [](const LibEntry& a, const LibEntry& b) {
+    return a.info.title < b.info.title;
+  });
+}
+
 std::string extOf(const std::string& n) {
   size_t dot = n.rfind('.');
   if (dot == std::string::npos || dot == 0) return "";
@@ -232,6 +352,9 @@ int main() {
   std::vector<Recent> recents = loadRecent(g);
   scanLibrary(g, recents);
   saveRecent(g, recents);
+  std::vector<LibEntry> library;
+  refreshLibrary(g, library);
+  std::map<std::string, Canvas> coverCache;
   std::string openingFile;
   gpx::Vm vm;
   gpx3::Vm vm3;
@@ -241,10 +364,18 @@ int main() {
   std::string gameName = "JEU", lastName = g.readText(g.dataPath("last_gpx.txt"));
   if (lastName.empty()) lastName = "DERNIER JEU";
   bool hasLast = !lastBytes.empty();
-  bool loaded = false, importPending = false, showSettings = false;
-  r3d::Race3D race;
+  bool loaded = false, importPending = false, showSettings = false, showSaves = false;
+  bool detailOpen = false;
+  int detailIndex = -1, libCategory = 0;
+  struct SaveView {
+    bool valid = false;
+    gpx3::SaveSlot slot;
+  };
+  SaveView saveViews[7];
+  float autoSaveT = 0.f;
+  gpx3d::Native3DDemo demo3d;
   bool inRace = false;
-  float fpsSmooth = 60.f, statusT = 0;
+  float statusT = 0;
   std::string status;
   auto setStatus = [&](const std::string& s, float t = 3.f) {
     status = s;
@@ -293,6 +424,11 @@ int main() {
       vm3.savePath = g3 ? base : "";
     }
     showSettings = false;
+    showSaves = false;
+    detailOpen = false;
+    detailIndex = -1;
+    autoSaveT = 0.f;
+    refreshLibrary(g, library);
     setStatus(vid ? "VIDEO CHARGE" : (g3 ? "JEU GPX3 CHARGE" : "JEU CHARGE"));
     return true;
   };
@@ -333,6 +469,56 @@ int main() {
                       std::clamp(sq.ms, 10, 2000) / 1000.f, 0.4f),
              settings.effectiveGain(std::clamp(sq.vol, 0, 100) / 100.f));
   };
+  gpx3::SaveIo saveIo;
+  saveIo.read = [&](const std::string& p) { return g.readFile(p); };
+  saveIo.write = [&](const std::string& p, const std::vector<uint8_t>& d) { return g.writeFile(p, d); };
+  auto refreshSaves = [&]() {
+    for (int i = 0; i < 7; ++i) saveViews[i] = SaveView();
+    const std::string& base = currentSavePath();
+    if (base.empty()) return;
+    for (int i = 0; i < 7; ++i) {
+      gpx3::SaveKind kind = i == 0 ? gpx3::SaveKind::Auto : gpx3::SaveKind::Manual;
+      std::string why;
+      saveViews[i].valid = gpx3::loadSave(
+          saveIo, gpx3::saveFilePath(base, uint32_t(i), kind), saveViews[i].slot, &why);
+    }
+  };
+  auto doSave = [&](int index) -> bool {
+    const std::string& base = currentSavePath();
+    if (base.empty() || isVideo) return false;
+    std::vector<uint8_t> payload = currentState();
+    if (payload.empty()) return false;
+    gpx3::SaveKind kind = index == 0 ? gpx3::SaveKind::Auto : gpx3::SaveKind::Manual;
+    gpx3::SaveSlot slot = gpx3::makeSaveSlot(
+        gameName, payload, currentFrame().data(), gpx::GW, gpx::GH, uint32_t(index), kind,
+        int64_t(std::time(nullptr)), 1);
+    if (!settings.saveThumbs) {
+      slot.thumb.clear();
+      slot.thumbW = 0;
+      slot.thumbH = 0;
+    }
+    std::string why;
+    if (!gpx3::storeSave(saveIo, gpx3::saveFilePath(base, uint32_t(index), kind), slot, &why)) {
+      setStatus("ECHEC: " + why, 4.f);
+      return false;
+    }
+    refreshSaves();
+    return true;
+  };
+  auto loadSaveSlot = [&](int index) -> bool {
+    if (index < 0 || index > 6 || !saveViews[index].valid) return false;
+    return restoreState(saveViews[index].slot.payload);
+  };
+  auto coverFor = [&](const LibEntry& e) -> const Canvas* {
+    auto it = coverCache.find(e.file);
+    if (it == coverCache.end()) {
+      Canvas c(0, 0, 0);
+      if (e.info.hasCover()) c = decodePng(e.info.coverPng);
+      if ((c.w() <= 0 || c.h() <= 0) && e.info.hasLogo()) c = decodePng(e.info.logoPng);
+      it = coverCache.emplace(e.file, std::move(c)).first;
+    }
+    return it->second.w() > 0 && it->second.h() > 0 ? &it->second : nullptr;
+  };
 
   auto beginImport = [&]() {
     if (g.requestImport()) {
@@ -366,22 +552,30 @@ int main() {
   };
 
   Sound sTest = makeTone(660, 0.18f, 0.30f);
+  bool settingsDirty = false;
+  float settingsSaveT = 0.f;
+  settings.apply(g);
 
-  return g.run([&](Pyxora& g) {
+  int rc = g.run([&](Pyxora& g) {
     const float dt = g.dt();
-    settings.apply(g);
+    if (settingsDirty) {
+      settingsSaveT -= dt;
+      if (settingsSaveT <= 0.f && !showSettings) {
+        settings.save(g);
+        settingsDirty = false;
+      }
+    }
     focusFrame(g);
     if (statusT > 0) statusT -= dt;
-    if (dt > 0.0001f) fpsSmooth += (1.f / dt - fpsSmooth) * 0.08f;
     pollImport();
     g.clear(rgb(10, 12, 20));
 
     imguiBegin(g);
-    const bool overlay = showSettings;
+    const bool overlay = showSettings || showSaves || detailOpen;
     bool testSound = false, settingsChanged = false, closeSettings = false;
 
     if (inRace) {
-      race.frame(g, dt);
+      demo3d.frame(g, dt, settings);
       if (button(g, "MENU", 8, 6, 76, 28)) inRace = false;
     } else if (!loaded) {
       // ------------------------------------------------------- ACCUEIL
@@ -401,35 +595,70 @@ int main() {
         if (loadGame(gpxDemoGame(), "DEMO")) setStatus("DEMO CHARGE");
       }
       if (button(g, "PARAMETRES", 56, 322, 310, 44) && !overlay) showSettings = true;
-      if (button(g, "COURSE 3D", 56, 426, 310, 44) && !overlay) { race.reset(); inRace = true; }
+      if (button(g, "3D NATIF", 56, 426, 310, 44) && !overlay) { inRace = true; }
       if (button(g, "VIDEO DEMO", 56, 374, 310, 44) && !overlay) {
         if (loadGame(gpxvDemoVideo(), "VIDEO DEMO")) setStatus("VIDEO CHARGE");
       }
       if (statusT > 0)
         g.text(56, 484, truncateText(status, 42), colors::yellow, 2);
-      g.text(400, 130, "JEUX RECENTS", theme().discret, 2);
-      for (size_t i = 0; i < recents.size() && i < 6; i++) {
-        Recent r = recents[i];
-        std::string lab = (r.video() ? "[V] " : "") + truncateText(r.name, 28);
-        if (button(g, lab.c_str(), 400, 166 + static_cast<int>(i) * 52, 420, 44) && !overlay) {
-          std::vector<uint8_t> b = g.readFile(libPath(g, r.file));
-          if (b.empty()) {
-            recents.erase(recents.begin() + static_cast<long>(i));
-            saveRecent(g, recents);
-            setStatus("FICHIER INTROUVABLE", 3.f);
-          } else {
-            openingFile = r.file;
-            loadGame(b, r.name);
-            openingFile.clear();
-          }
-          break;
+
+      // Bibliotheque : cartes avec pochette, categories et metadonnees GPX3.
+      std::vector<std::string> cats{"TOUS"};
+      for (const LibEntry& e : library) {
+        if (std::find(cats.begin(), cats.end(), e.info.category) == cats.end())
+          cats.push_back(e.info.category);
+      }
+      if (libCategory < 0 || libCategory >= int(cats.size())) libCategory = 0;
+      g.text(400, 106, "BIBLIOTHEQUE " + std::to_string(library.size()), theme().discret, 2);
+      if (button(g, truncateText(cats[size_t(libCategory)], 12), 736, 98, 168, 30) && !overlay) {
+        libCategory = (libCategory + 1) % int(cats.size());
+      }
+      int shown = 0;
+      for (size_t ei = 0; ei < library.size() && shown < 6; ++ei) {
+        const LibEntry& e = library[ei];
+        if (libCategory > 0 && e.info.category != cats[size_t(libCategory)]) continue;
+        float y = 140.f + shown * 62.f;
+        Rect card{400.f, y, 504.f, 56.f};
+        bool sur = card.contains(g.mouseX(), g.mouseY()) && !overlay;
+        roundRect(g, 400, y + 2, 504, 56, 12, rgb(0, 0, 0, 60));
+        roundRect(g, 400, y, 504, 56, 12, sur ? rgb(74, 88, 128) : rgb(44, 52, 78));
+        roundRect(g, 401, y + 1, 502, 54, 11, sur ? rgb(34, 42, 68) : rgb(22, 27, 42));
+        const Canvas* cover = coverFor(e);
+        if (cover) {
+          blitFit(*g.canvas(), *cover, 406, y + 4, 96, 48);
+        } else {
+          uint32_t h = 2166136261u;
+          for (char c : e.info.title) h = (h ^ uint8_t(c)) * 16777619u;
+          roundRect(g, 406, y + 4, 96, 48, 8,
+                    rgb(40 + int(h & 63), 52 + int((h >> 6) & 63), 92 + int((h >> 12) & 63)));
+          std::string ini = e.info.title.empty() ? "?" : e.info.title.substr(0, 1);
+          g.textCentered(454, y + 16, ini, colors::white, 3);
         }
+        g.text(510, y + 8, truncateText(e.info.title, 26), theme().texte, 2);
+        std::string meta = (e.info.kind == gpx3::GameKind::Video ? "[VIDEO] " : "") +
+                           e.info.category;
+        if (!e.info.version.empty()) meta += "  v" + e.info.version;
+        if (!e.info.author.empty()) meta += "  " + e.info.author;
+        g.text(510, y + 32, truncateText(meta, 52), theme().discret, 1);
+        if (sur && g.click()) {
+          detailIndex = int(ei);
+          detailOpen = true;
+        }
+        ++shown;
+      }
+      if (library.empty()) {
+        g.text(400, 150, "AUCUN JEU INSTALLE", theme().discret, 2);
+        g.text(400, 178, "CHARGER UN JEU OU IMPORTER UN .GPX3", theme().discret, 1);
+      } else if (shown == 0) {
+        g.text(400, 150, "AUCUN JEU DANS CETTE CATEGORIE", theme().discret, 2);
       }
 
     } else {
       // ------------------------------------------------------- EMULATION
       uint32_t mask = 0;
-      float ax = g.axisX(), ay = g.axisY();
+      float sens = std::clamp(settings.sensitivity / 100.f, 0.5f, 2.f);
+      float ax = std::clamp(g.axisX() * sens, -1.f, 1.f);
+      float ay = std::clamp(g.axisY() * sens * (settings.invertY ? -1.f : 1.f), -1.f, 1.f);
       if (ax < -0.35f) mask |= 1 | 256;
       if (ax > 0.35f) mask |= 2 | 512;
       if (ay < -0.35f) mask |= 4 | 64;
@@ -438,10 +667,10 @@ int main() {
       if (g.action(1)) mask |= 16 | 2048;
       if (g.action(2)) mask |= 32 | 4096;
 
-      if (!showSettings) {
-        if (isVideo) {
-          video.update(dt);
-        } else if (isGpx3) {
+      if (isVideo) {
+        if (!overlay) video.update(dt);
+      } else if (!overlay) {
+        if (isGpx3) {
           if (!vm3.exited && vm3.error.empty()) {
             for (int i = 0; i < settings.speed; ++i) {
               if (!vm3.runFrame(mask)) break;
@@ -458,6 +687,13 @@ int main() {
             if (vm.exited) break;
           }
         }
+        if (settings.autoSave && !currentExited() && currentError().empty()) {
+          autoSaveT += dt;
+          if (autoSaveT >= 20.f) {
+            autoSaveT = 0.f;
+            doSave(0);
+          }
+        }
       }
       if (isVideo) video.draw(*g.canvas(), 0, 0, 3, settings.smooth, settings.scanlines);
       else if (isGpx3)
@@ -466,35 +702,38 @@ int main() {
 
       // Petite barre de menu toujours accessible.
       if (button(g, "MENU", 8, 6, 76, 28) && !overlay) showSettings = true;
-      if (!showSettings && button(g, "PAUSE", 90, 6, 80, 28)) showSettings = true;
-      if (!showSettings && !isVideo && !overlay) {
-        if (button(g, "SAUVER", 176, 6, 84, 28)) {
-          const std::string& sp = currentSavePath();
-          std::vector<uint8_t> state = currentState();
-          setStatus(!sp.empty() && !state.empty() && g.writeFile(sp + ".state", state)
-                        ? "ETAT SAUVE"
-                        : "ECHEC SAUVEGARDE");
+      if (!overlay && button(g, "PAUSE", 90, 6, 80, 28)) showSettings = true;
+      if (!overlay && !isVideo) {
+        if (button(g, "SAUVER", 176, 6, 84, 28))
+          setStatus(doSave(1) ? "SLOT 1 SAUVE" : "ECHEC SAUVEGARDE");
+        if (button(g, "SAVES", 266, 6, 80, 28)) {
+          refreshSaves();
+          showSaves = true;
         }
-        if (button(g, "CHARGER", 266, 6, 92, 28)) {
-          const std::string& sp = currentSavePath();
-          setStatus(!sp.empty() && restoreState(g.readFile(sp + ".state")) ? "ETAT CHARGE"
-                                                                           : "AUCUN ETAT");
-        }
-        if (button(g, "PHOTO", 364, 6, 80, 28)) {
+        if (button(g, "PHOTO", 352, 6, 80, 28)) {
           std::string sp = libPath(g, "screens/gpx_" + std::to_string(long(time(nullptr))) + ".bmp");
-          setStatus(saveBmp(g, sp, currentFrame(), gpx::GW, gpx::GH, 3) ? "PHOTO ENREGISTREE"
-                                                                        : "ECHEC PHOTO");
+          setStatus(saveBmp(g, sp, currentFrame(), gpx::GW, gpx::GH, settings.photoScale)
+                        ? "PHOTO ENREGISTREE"
+                        : "ECHEC PHOTO");
         }
       }
-      if (statusT > 0) g.text(452, 14, truncateText(status, 28), colors::yellow, 1);
+      if (statusT > 0) g.text(440, 14, truncateText(status, 30), colors::yellow, 1);
 
       if (settings.showFps) {
-        char fb[24];
-        std::snprintf(fb, sizeof fb, "%d FPS", int(fpsSmooth + 0.5f));
+        char fb[40];
+        std::snprintf(fb, sizeof fb, "%d FPS  %.1f MS", int(g.fps() + 0.5f),
+                      double(g.frameMs()));
         g.text(W - int(g.textWidth(fb, 1)) - 12, H - 18, fb, rgb(210, 216, 232), 1);
       }
+      if (settings.debugInfo) {
+        char db[96];
+        std::snprintf(db, sizeof db, "RENDU %.2f MS  PRESENT %.2f MS  %s",
+                      double(g.presentMs()), double(g.frameMs()),
+                      isGpx3 ? "GPX3" : (isVideo ? "GPXV" : "GPXG"));
+        g.text(12, H - 36, db, rgb(160, 196, 255), 1);
+      }
 
-      if (!showSettings && !isVideo && (currentExited() || !currentError().empty())) {
+      if (!overlay && !isVideo && (currentExited() || !currentError().empty())) {
         const std::string& err = currentError();
         g.rect(0, 0, W, H, rgb(6, 8, 14, 170));
         roundRect(g, 292, 152, 376, 236, 18, rgb(5, 6, 9, 225));
@@ -518,8 +757,95 @@ int main() {
           setStatus("");
         }
         if (button(g, "ACCUEIL", 492, 300, 150, 44)) {
+          if (currentError().empty()) doSave(0);
           loaded = false;
           setStatus("");
+        }
+      }
+    }
+
+    // ------------------------------------------------------- Fiche jeu
+    if (detailOpen && detailIndex >= 0 && detailIndex < int(library.size())) {
+      const LibEntry& e = library[size_t(detailIndex)];
+      g.rect(0, 0, W, H, rgb(4, 6, 12, 195));
+      roundRect(g, 92, 58, 780, 426, 20, rgb(0, 0, 0, 120));
+      roundRect(g, 88, 52, 780, 426, 20, rgb(64, 76, 116));
+      roundRect(g, 90, 54, 776, 422, 18, rgb(20, 24, 40));
+      const Canvas* cover = coverFor(e);
+      if (cover) {
+        blitFit(*g.canvas(), *cover, 118, 92, 320, 180);
+      } else {
+        roundRect(g, 118, 92, 320, 180, 14, rgb(38, 48, 82));
+        g.textCentered(278, 166, truncateText(e.info.title, 18), theme().texte, 3);
+      }
+      roundRect(g, 118, 286, 150, 28, 14, rgb(58, 72, 116));
+      g.text(132, 294, truncateText(e.info.category, 18), rgb(214, 226, 255), 1);
+      g.text(118, 332, e.info.kind == gpx3::GameKind::Video ? "VIDEO GPX" : "JEU GPX", theme().discret, 1);
+      g.text(118, 352, "FORMAT " + std::string(e.info.kind == gpx3::GameKind::Gpx3 ? "GPX3" :
+                                               e.info.kind == gpx3::GameKind::Video ? "GPXV" : "GPXG"),
+             theme().discret, 1);
+      g.text(466, 94, truncateText(e.info.title, 22), colors::white, 3);
+      g.text(468, 136, e.info.author.empty() ? "AUTEUR INCONNU" : truncateText(e.info.author, 34),
+             rgb(170, 200, 255), 2);
+      std::string vline = "VERSION " + (e.info.version.empty() ? std::string("1.0") : e.info.version);
+      g.text(468, 162, vline, theme().discret, 2);
+      g.text(468, 194, "DESCRIPTION", theme().discret, 1);
+      std::string desc = e.info.description.empty() ? "Aucune description fournie." : e.info.description;
+      drawWrapped(g, 468, 212, desc, 38, 2, theme().texte, 5);
+      if (button(g, "JOUER", 468, 414, 164, 42)) {
+        std::vector<uint8_t> b = g.readFile(libPath(g, e.file));
+        if (b.empty()) {
+          setStatus("FICHIER INTROUVABLE", 3.f);
+        } else {
+          openingFile = e.file;
+          loadGame(b, e.info.title);
+          openingFile.clear();
+        }
+        detailOpen = false;
+        detailIndex = -1;
+      }
+      if (button(g, "FERMER", 648, 414, 150, 42)) {
+        detailOpen = false;
+        detailIndex = -1;
+      }
+    }
+
+    // ------------------------------------------------------- Gestionnaire de sauvegardes
+    if (showSaves && loaded && !isVideo) {
+      g.rect(0, 0, W, H, rgb(4, 6, 12, 200));
+      roundRect(g, 60, 25, 840, 490, 18, rgb(0, 0, 0, 120));
+      roundRect(g, 58, 22, 840, 490, 18, rgb(64, 76, 116));
+      roundRect(g, 60, 24, 836, 486, 17, rgb(18, 22, 36));
+      g.text(84, 40, "SAUVEGARDES", colors::white, 3);
+      g.text(360, 50, truncateText(gameName, 30), rgb(170, 200, 255), 2);
+      if (button(g, "FERMER", 790, 40, 92, 30)) showSaves = false;
+      for (int i = 0; i < 7; ++i) {
+        int col = i % 4, row = i / 4;
+        float tx = 78.f + col * 200.f;
+        float ty = 96.f + row * 196.f;
+        bool sur = Rect{tx, ty, 184, 178}.contains(g.mouseX(), g.mouseY());
+        roundRect(g, tx - 2, ty - 2, 188, 182, 14, sur ? rgb(104, 140, 228) : rgb(48, 58, 88));
+        roundRect(g, tx, ty, 184, 178, 12, rgb(26, 32, 52));
+        const SaveView& sv = saveViews[i];
+        drawThumb(g, tx + 12, ty + 8, 160, 90, sv.valid ? sv.slot : gpx3::SaveSlot());
+        std::string label = i == 0 ? "AUTO" : "SLOT " + std::to_string(i);
+        g.text(tx + 12, ty + 104, label, rgb(170, 200, 255), 2);
+        if (sv.valid) {
+          g.text(tx + 12, ty + 124,
+                 truncateText(sv.slot.name + "  " + saveDate(sv.slot.timestamp), 32), theme().discret, 1);
+        } else {
+          g.text(tx + 12, ty + 124, "EMPLACEMENT LIBRE", theme().discret, 1);
+        }
+        if (button(g, "JOUER", tx + 10, ty + 142, 76, 28) && sv.valid) {
+          if (loadSaveSlot(i)) {
+            showSaves = false;
+            setStatus("SAUVEGARDE CHARGE");
+          } else {
+            setStatus("SAUVEGARDE INCOMPATIBLE", 3.f);
+          }
+        }
+        if (button(g, "SAUVER", tx + 94, ty + 142, 82, 28)) {
+          setStatus(doSave(i) ? (i == 0 ? "AUTO SAUVE" : "SLOT SAUVE") : "ECHEC SAUVEGARDE");
         }
       }
     }
@@ -527,7 +853,7 @@ int main() {
     // ------------------------------------------------------- ImGui : parametres
     if (showSettings) {
       ImVec2 ds = ImGui::GetIO().DisplaySize;
-      ImVec2 ws(780, loaded ? 464.f : 372.f);
+      ImVec2 ws(780, loaded ? 500.f : 420.f);
       ImGui::SetNextWindowPos(ImVec2((ds.x - ws.x) * 0.5f, (ds.y - ws.y) * 0.5f), ImGuiCond_Always);
       ImGui::SetNextWindowSize(ws, ImGuiCond_Always);
       bool open = true;
@@ -547,8 +873,15 @@ int main() {
             beginImport();
           }
           ImGui::SameLine();
+          if (ImGui::Button("SAUVES", ImVec2(120, 34))) {
+            closeSettings = true;
+            refreshSaves();
+            showSaves = true;
+          }
+          ImGui::SameLine();
           if (ImGui::Button("ACCUEIL", ImVec2(130, 34))) {
             closeSettings = true;
+            if (!isVideo && currentError().empty()) doSave(0);
             loaded = false;
             isVideo = false;
           }
@@ -568,10 +901,12 @@ int main() {
         settings.apply(g);
         settings.save(g);
         settingsChanged = false;
+        settingsDirty = false;
       } else if (settingsChanged) {
         settings.apply(g);
-        settings.save(g);
         settingsChanged = false;
+        settingsDirty = true;
+        settingsSaveT = 0.6f;
       }
     }
 
@@ -580,7 +915,7 @@ int main() {
     if (inRace) {
       g.touchPad(true);
       g.touchControls(false);
-    } else if (loaded && !showSettings && settings.showPad && !isVideo && !currentExited() &&
+    } else if (loaded && !overlay && settings.showPad && !isVideo && !currentExited() &&
                currentError().empty()) {
       g.touchPad(true);
       g.touchControls(false);
@@ -589,4 +924,6 @@ int main() {
       g.touchControls(false);
     }
   });
+  if (settingsDirty) settings.save(g);
+  return rc;
 }
