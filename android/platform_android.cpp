@@ -1,6 +1,7 @@
 // Copyright (c) 2026 VIRTIX STUDIO. Tous droits réservés.
 #include <jni.h>
 #include <atomic>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -14,8 +15,10 @@ int pyxora_main();
 #define GPX_JNI_FN(name) GPX_JNI_CAT(Java, GPX_JNI_CAT(GPX_JNI_CLASS, name))
 static JNIEnv* g_env; static jobject g_obj;
 static jmethodID g_setup, g_frame, g_setVol, g_readFile, g_writeFile, g_playSound, g_exportFile, g_openImport;
+static jmethodID g_configureDisplay, g_setAudioRoute;
 static std::string g_dataDir;
-static jintArray g_buf;
+static jobject g_frameRef;
+static void* g_framePtr;
 static std::atomic<int> g_quit{0}, g_volInit{-1}, g_importState{0};
 static std::mutex g_importMu;
 static std::string g_importText;
@@ -94,7 +97,8 @@ class AndroidPlatform : public Platform {
     for (int k = 0; k < Input::N; ++k) in.cur[k] = keyState_[k];
   }
   void present(const Canvas& c) override {
-    g_env->SetIntArrayRegion(g_buf, 0, c.w() * c.h(), (const jint*)c.data());
+    size_t bytes = size_t(c.w()) * size_t(c.h()) * 4u;
+    if (g_framePtr && c.data()) std::memcpy(g_framePtr, c.data(), bytes);
     g_env->CallVoidMethod(g_obj, g_frame);
   }
   double time() const override {
@@ -145,6 +149,16 @@ class AndroidPlatform : public Platform {
     return writeFile(d + "/" + name, data);
   }
   std::string dataDir() const override { return g_dataDir.empty() ? "." : g_dataDir; }
+  void configureDisplay(int maxFps, bool vsync) override {
+    Platform::configureDisplay(maxFps, vsync);
+    if (!g_env || !g_obj || !g_configureDisplay) return;
+    g_env->CallVoidMethod(g_obj, g_configureDisplay, (jint)maxFps, (jboolean)vsync);
+  }
+  void setAudioRoute(int route) override {
+    Platform::setAudioRoute(route);
+    if (!g_env || !g_obj || !g_setAudioRoute) return;
+    g_env->CallVoidMethod(g_obj, g_setAudioRoute, (jint)route);
+  }
   void playAudio(const Sound& s, float volume) override {
     if (!g_env || !g_obj || !g_playSound || s.pcm.empty()) return;
     jsize n = jsize(s.pcm.size() * 2);
@@ -177,20 +191,23 @@ class AndroidPlatform : public Platform {
   bool keyState_[Input::N] = {}, pendingRelease_[Input::N] = {}, activated_[Input::N] = {};
 };
 std::unique_ptr<Platform> Platform::create(const char*, int w, int h) {
-  jintArray a = (jintArray)g_env->CallObjectMethod(g_obj, g_setup, w, h);
-  g_buf = (jintArray)g_env->NewGlobalRef(a);
+  jobject a = g_env->CallObjectMethod(g_obj, g_setup, w, h);
+  g_frameRef = g_env->NewGlobalRef(a);
+  g_framePtr = g_env->GetDirectBufferAddress(g_frameRef);
   return std::unique_ptr<Platform>(new AndroidPlatform());
 }
 }
 extern "C" {
 JNIEXPORT void JNICALL GPX_JNI_FN(nativeRun)(JNIEnv* e, jobject o) {
   g_env = e; g_obj = o; jclass k = e->GetObjectClass(o);
-  g_setup = e->GetMethodID(k, "setup", "(II)[I"); g_frame = e->GetMethodID(k, "frame", "()V");
+  g_setup = e->GetMethodID(k, "setup", "(II)Ljava/nio/ByteBuffer;"); g_frame = e->GetMethodID(k, "frame", "()V");
   g_setVol = e->GetMethodID(k, "setVolCursor", "(Z)V");
   g_readFile = e->GetMethodID(k, "readFile", "(Ljava/lang/String;)[B");
   g_writeFile = e->GetMethodID(k, "writeFile", "(Ljava/lang/String;[B)Z");
   g_exportFile = e->GetMethodID(k, "exportFile", "(Ljava/lang/String;[B)Z");
   g_playSound = e->GetMethodID(k, "playSound", "([BIIF)V");
+  g_configureDisplay = e->GetMethodID(k, "configureDisplay", "(IZ)V");
+  g_setAudioRoute = e->GetMethodID(k, "setAudioRoute", "(I)V");
   g_openImport = e->GetMethodID(k, "openImport", "()V");
   jmethodID getVol = e->GetMethodID(k, "getVolCursor", "()Z");
   if (getVol) g_volInit = e->CallBooleanMethod(o, getVol) ? 1 : 0;

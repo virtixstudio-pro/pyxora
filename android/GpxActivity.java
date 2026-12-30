@@ -30,9 +30,12 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
   static native void nativeImportResult(int status, String text);
   static native void nativeImportData(int status, byte[] data);
   SurfaceView sv; SurfaceHolder holder; Bitmap bmp; int[] buf; int cw, ch; boolean started;
+  java.nio.ByteBuffer fb;
   Rect dst = new Rect();
   SharedPreferences prefs;
   volatile boolean volCursor = true;
+  volatile int maxFps = 60, audioRoute = 0;
+  volatile boolean vsync = true;
   @Override protected void onCreate(Bundle b) {
     super.onCreate(b);
     prefs = getSharedPreferences("pyxora", MODE_PRIVATE);
@@ -190,6 +193,31 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
       if (in != null) { try { in.close(); } catch (Exception ignored) {} }
     }
   }
+  void configureDisplay(int fps, boolean vs) {
+    boolean changed = fps != maxFps || vs != vsync;
+    maxFps = fps;
+    vsync = vs;
+    if (changed && glInit) {
+      try { EGL14.eglSwapInterval(eD, vsync ? 1 : 0); } catch (Throwable ignored) {}
+    }
+  }
+  void setAudioRoute(int route) { audioRoute = route; }
+  AudioDeviceInfo preferredAudioDevice() {
+    int route = audioRoute;
+    if (route == 0 || Build.VERSION.SDK_INT < 23) return null;
+    try {
+      AudioManager am = (AudioManager) getSystemService(AUDIO_SERVICE);
+      AudioDeviceInfo fallback = null;
+      for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+        int t = d.getType();
+        if (route == 1 && t == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) return d;
+        if (route == 2 && (t == AudioDeviceInfo.TYPE_WIRED_HEADSET || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES))
+          return d;
+        if (t == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) fallback = d;
+      }
+      return route == 1 ? fallback : null;
+    } catch (Exception ex) { return null; }
+  }
   void playSound(final byte[] pcm, final int rate, final int channels, final float volume) {
     if (pcm == null || pcm.length == 0) return;
     new Thread(() -> {
@@ -199,6 +227,8 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
         int min = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT);
         int size = Math.max(Math.max(min, pcm.length), 1024);
         track = new AudioTrack(AudioManager.STREAM_MUSIC, rate, mask, AudioFormat.ENCODING_PCM_16BIT, size, AudioTrack.MODE_STATIC);
+        AudioDeviceInfo dev = preferredAudioDevice();
+        if (dev != null && Build.VERSION.SDK_INT >= 23) track.setPreferredDevice(dev);
         track.write(pcm, 0, pcm.length);
         track.setVolume(Math.max(0f, Math.min(1f, volume)));
         track.play();
@@ -267,9 +297,19 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
     }
     return super.dispatchKeyEvent(e);
   }
-  int[] setup(int w, int h) { cw = w; ch = h; buf = new int[w * h]; bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); return buf; }
+  java.nio.ByteBuffer setup(int w, int h) {
+    cw = w; ch = h;
+    fb = java.nio.ByteBuffer.allocateDirect(w * h * 4).order(java.nio.ByteOrder.nativeOrder());
+    return fb;
+  }
   void frameSoft() {
+    if (buf == null) {
+      buf = new int[cw * ch];
+      bmp = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888);
+    }
     Canvas c = holder.lockCanvas(); if (c == null) return;
+    fb.position(0);
+    fb.asIntBuffer().get(buf);
     bmp.setPixels(buf, 0, cw, 0, 0, cw, ch);
     int W = c.getWidth(), H = c.getHeight();
     float s = Math.min((float) W / cw, (float) H / ch);
@@ -282,7 +322,7 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
   public void surfaceChanged(SurfaceHolder h, int f, int w, int hh) {}
   public void surfaceDestroyed(SurfaceHolder h) {}
   @Override protected void onDestroy() { nativeQuit(); super.onDestroy(); }
-  boolean glInit, glFail, glEver; EGLDisplay eD; EGLSurface eS; EGLContext eC; int glTex; java.nio.IntBuffer ib; java.nio.FloatBuffer qv;
+  boolean glInit, glFail, glEver; EGLDisplay eD; EGLSurface eS; EGLContext eC; int glTex; java.nio.FloatBuffer qv;
   int sh(int t, String s) { int h = glCreateShader(t); glShaderSource(h, s); glCompileShader(h); return h; }
   void killGL() {
     try { EGL14.eglMakeCurrent(eD, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
@@ -299,6 +339,7 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
     eC = EGL14.eglCreateContext(eD, cf[0], EGL14.EGL_NO_CONTEXT, new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
     eS = EGL14.eglCreateWindowSurface(eD, cf[0], holder.getSurface(), new int[]{EGL14.EGL_NONE}, 0);
     if (!EGL14.eglMakeCurrent(eD, eS, eS, eC)) throw new RuntimeException("egl");
+    try { EGL14.eglSwapInterval(eD, vsync ? 1 : 0); } catch (Throwable ignored) {}
     int vs = sh(GL_VERTEX_SHADER, "attribute vec2 p;varying vec2 t;void main(){t=vec2(p.x*.5+.5,.5-p.y*.5);gl_Position=vec4(p,0.,1.);}");
     int fs = sh(GL_FRAGMENT_SHADER, "precision mediump float;varying vec2 t;uniform sampler2D s;void main(){gl_FragColor=vec4(texture2D(s,t).bgr,1.);}");
     int pr = glCreateProgram(); glAttachShader(pr, vs); glAttachShader(pr, fs); glBindAttribLocation(pr, 0, "p"); glLinkProgram(pr); glUseProgram(pr);
@@ -306,7 +347,6 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cw, ch, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
-    ib = java.nio.ByteBuffer.allocateDirect(cw * ch * 4).order(java.nio.ByteOrder.nativeOrder()).asIntBuffer();
     qv = java.nio.ByteBuffer.allocateDirect(32).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
     qv.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1}); qv.position(0);
     glEnableVertexAttribArray(0); glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, qv);
@@ -323,8 +363,8 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
     dst.set((W - dw) / 2, (H - dh) / 2, (W + dw) / 2, (H + dh) / 2);
     glViewport(0, 0, W, H); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
     glViewport(dst.left, H - dst.bottom, dw, dh);
-    ib.clear(); ib.put(buf); ib.position(0);
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, GL_RGBA, GL_UNSIGNED_BYTE, ib);
+    fb.position(0);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, cw, ch, GL_RGBA, GL_UNSIGNED_BYTE, fb);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     if (!EGL14.eglSwapBuffers(eD, eS)) { killGL(); glInit = false; }
   }

@@ -880,11 +880,22 @@ class Platform {  // à implémenter par OS (voir platform_x11.cpp)
   }
   virtual std::string dataDir() const { return "."; }
   virtual void playAudio(const Sound&, float) {}
+  // Cadence et synchronisation verticale (implementation par plateforme).
+  virtual void configureDisplay(int maxFps, bool vsync) { maxFps_ = maxFps; vsync_ = vsync; }
+  int maxFps() const { return maxFps_; }
+  bool vsync() const { return vsync_; }
+  // Sortie audio : 0 auto, 1 haut-parleur, 2 casque.
+  virtual void setAudioRoute(int route) { audioRoute_ = route; }
+  int audioRoute() const { return audioRoute_; }
   // Import utilisateur : selecteur de fichier sur Android, fichier local ailleurs.
   virtual bool requestImport() { return false; }
   // 0 = en attente, 1 = texte pret, -1 = annule ou erreur.
   virtual int pollImport(std::string& text) { (void)text; return 0; }
   static std::unique_ptr<Platform> create(const char* title, int w, int h);
+ protected:
+  int maxFps_ = 60;
+  bool vsync_ = true;
+  int audioRoute_ = 0;
 };
 
 struct Game {
@@ -892,6 +903,8 @@ struct Game {
   virtual void start(Canvas&) {}                  // appelé une fois au début
   virtual void update(float dt, Input& in) = 0;   // pas fixe de 1/60 s
   virtual void draw(Canvas&) {}
+  // Mesures reelles apres presentation : periode entre images et temps de rendu.
+  virtual void onFrameStats(double, double) {}
 };
 
 inline int runOn(Platform& plat, Game& g, int w, int h) {
@@ -900,7 +913,9 @@ inline int runOn(Platform& plat, Game& g, int w, int h) {
   g.start(canvas);
   const double step = 1.0 / 60.0;
   double acc = 0, last = plat.time();
+  double lastPresent = 0;
   while (!in.quit) {
+    const double frameStart = plat.time();
     // Sonder les entrees au moment d'un pas de jeu (pas pendant l'attente) :
     // un clic bref n'est plus ecrase avant d'etre traite.
     double now = plat.time();
@@ -923,8 +938,32 @@ inline int runOn(Platform& plat, Game& g, int w, int h) {
       polled = false;
     }
     if (ran) {
+      const double t0 = plat.time();
       g.draw(canvas);
       plat.present(canvas);
+      const double t1 = plat.time();
+      const double wall = t1 > frameStart ? t1 - frameStart : 0.0;
+      if (lastPresent > 0 && t1 > lastPresent) {
+        double period = t1 - lastPresent;
+        double busy = t1 - t0;
+        double measuredFps = period > 1e-6 ? 1.0 / period : 60.0;
+        // Horloge figee (plateforme de test) : on expose la cadence nominale.
+        if (wall <= 1e-9) { measuredFps = plat.maxFps() > 0 ? double(plat.maxFps()) : 60.0; busy = 0; }
+        g.onFrameStats(measuredFps, busy * 1000.0);
+      }
+      lastPresent = t1;
+      const int cap = plat.maxFps();
+      if (cap > 0 && cap < 1000) {
+        double budget = 1.0 / double(cap);
+        double elapsed = plat.time() - frameStart;
+        if (elapsed < budget) {
+          double waitMs = (budget - elapsed) * 1000.0;
+          if (waitMs > 0.05) {
+            auto ns = std::chrono::nanoseconds(static_cast<long long>(waitMs * 1e6));
+            std::this_thread::sleep_for(ns);
+          }
+        }
+      }
     } else {
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
@@ -1045,6 +1084,20 @@ class Pyxora : public Game {
     if (!plat_) return 1;
     return pyx::runOn(*plat_, *this, w_, h_);
   }
+  float fps() const { return realFps_; }
+  float frameMs() const { return realFrameMs_; }
+  float presentMs() const { return realPresentMs_; }
+  void setFramePolicy(int maxFps, bool vsync) {
+    if (plat_) plat_->configureDisplay(std::clamp(maxFps, 0, 240), vsync);
+  }
+  void setAudioDevice(int route) {
+    if (plat_) plat_->setAudioRoute(std::clamp(route, 0, 2));
+  }
+  void onFrameStats(double fps, double busyMs) override {
+    realFps_ = float(fps);
+    realPresentMs_ = float(busyMs);
+    realFrameMs_ = realFps_ > 0.01f ? 1000.f / realFps_ : 0.f;
+  }
 
   // scènes : g.scene("menu", ...), g.go("jeu"), puis g.run()
   void scene(const std::string& name, std::function<void(Pyxora&)> fn) {
@@ -1143,9 +1196,11 @@ class Pyxora : public Game {
   Sound loadSound(const std::string& path) {
     return loadWav(platform_ ? platform_->readFile(path) : readBytes(path));
   }
-  void play(const Sound& s, float volume = 1.f) {
+  // bus : 0 effets, 1 musique, 2 ambiance.
+  void play(const Sound& s, float volume = 1.f, int bus = 0) {
     if (!platform_ || !s.valid() || audioMute_) return;
-    volume = std::clamp(volume * audioMaster_ * audioSfx_, 0.f, 1.f);
+    float busGain = bus == 1 ? audioMusic_ : (bus == 2 ? audioAmbience_ : audioSfx_);
+    volume = std::clamp(volume * audioMaster_ * busGain, 0.f, 1.f);
     if (volume <= 0.001f) return;
     platform_->playAudio(s, volume);
   }
@@ -1156,8 +1211,17 @@ class Pyxora : public Game {
     audioSfx_ = std::clamp(sfx, 0.f, 1.f);
     audioMute_ = mute;
   }
+  void setAudioMix(float master, float music, float sfx, float ambience, bool mute) {
+    audioMaster_ = std::clamp(master, 0.f, 1.f);
+    audioMusic_ = std::clamp(music, 0.f, 1.f);
+    audioSfx_ = std::clamp(sfx, 0.f, 1.f);
+    audioAmbience_ = std::clamp(ambience, 0.f, 1.f);
+    audioMute_ = mute;
+  }
   float audioMaster() const { return audioMaster_; }
+  float audioMusic() const { return audioMusic_; }
   float audioSfx() const { return audioSfx_; }
+  float audioAmbience() const { return audioAmbience_; }
   bool audioMuted() const { return audioMute_; }
   // Pad virtuel : taille et cote (gaucher).
   void setPadScale(float s) { padScale_ = std::clamp(s, 0.7f, 1.45f); }
@@ -1610,7 +1674,8 @@ class Pyxora : public Game {
   Input* in_ = nullptr;
   float dt_ = 1.f / 60.f, t_ = 0;
   uint32_t seed_ = 2463534242u;
-  float audioMaster_ = 1.f, audioSfx_ = 1.f;
+  float realFps_ = 60.f, realFrameMs_ = 16.67f, realPresentMs_ = 0.f;
+  float audioMaster_ = 1.f, audioMusic_ = 1.f, audioSfx_ = 1.f, audioAmbience_ = 1.f;
   bool audioMute_ = false;
   float padScale_ = 1.f;
   bool padLeft_ = false;
