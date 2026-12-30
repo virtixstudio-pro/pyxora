@@ -1,6 +1,6 @@
 // Copyright (c) 2026 VIRTIX STUDIO. Tous droits réservés.
 // GPX Game : emulateur GPX (jeux .gpxg / .pgx / .xv / .zip / brut GPXG)
-// avec pad virtuel A/B/Z + joystick et parametres ImGui.
+// avec pad virtuel A/B/Z + joystick et menus de parametres natifs.
 #include <dirent.h>
 #include <sys/stat.h>
 
@@ -23,7 +23,7 @@
 #include "gpx_demo.hpp"
 #include "gpxv_demo.hpp"
 #include "pyxora_gpx.hpp"
-#include "pyxora_settings_ui.hpp"
+#include "pyxora_settings.hpp"
 #include "pyxora_ui.hpp"
 #include "race3d.hpp"
 
@@ -32,6 +32,186 @@ using namespace pyx;
 namespace {
 
 constexpr int W = 960, H = 540;
+
+std::string truncateText(const std::string& s, size_t n);
+
+// Palette sobre : surfaces neutres, un seul accent ambre.
+namespace ui {
+const Color bg = rgb(10, 12, 15);
+const Color surface = rgb(18, 21, 25);
+const Color surface2 = rgb(25, 29, 34);
+const Color surface3 = rgb(32, 37, 43);
+const Color line = rgb(46, 52, 59);
+const Color text = rgb(232, 236, 240);
+const Color dim = rgb(138, 148, 158);
+const Color accent = rgb(226, 170, 86);
+const Color accentDim = rgb(88, 68, 40);
+const Color accentInk = rgb(22, 18, 12);
+const Color ok = rgb(118, 190, 142);
+const Color danger = rgb(220, 96, 86);
+}  // namespace ui
+
+void uiPanel(Pyxora& g, float x, float y, float w, float h, int alpha = 255) {
+  Canvas& cv = *g.canvas();
+  cv.roundRectAA(x, y, w, h, 4, rgb(ui::surface.r, ui::surface.g, ui::surface.b, alpha));
+  cv.roundRectStrokeAA(x, y, w, h, 4, 1.f, rgb(ui::line.r, ui::line.g, ui::line.b, alpha));
+}
+
+bool flatButton(Pyxora& g, const std::string& label, float x, float y, float w, float h,
+                bool primary = false, bool active = false, int sc = 2) {
+  bool vol = enFocus(g);
+  Rect r{x, y, w, h};
+  bool sur = r.contains(g.mouseX(), g.mouseY());
+  bool down = (sur && g.mouseDown()) || (vol && g.key(Key::VolUp));
+  Canvas& cv = *g.canvas();
+  Color fill;
+  if (primary)
+    fill = down ? rgb(196, 144, 66) : (sur ? rgb(242, 190, 110) : ui::accent);
+  else
+    fill = down ? rgb(58, 48, 34) : (sur ? ui::surface3 : ui::surface2);
+  cv.roundRectAA(x, y, w, h, 4, fill);
+  Color edge = primary ? (down ? rgb(196, 144, 66) : rgb(250, 206, 136))
+                       : ((sur || vol || active) ? ui::accent : ui::line);
+  cv.roundRectStrokeAA(x, y, w, h, 4, 1.f, edge);
+  Color ink = primary ? ui::accentInk : (active ? ui::accent : ui::text);
+  float tw = g.textWidth(label, sc);
+  g.text(x + (w - tw) * 0.5f, y + (h - 7.f * sc) * 0.5f, label, ink, sc);
+  return (sur && g.click()) || (vol && focus().valide);
+}
+
+void uiSection(Pyxora& g, float x, float y, float w, const std::string& label) {
+  Canvas& cv = *g.canvas();
+  g.text(x + 4, y, label, ui::dim, 1);
+  cv.rect(x + 4, y + 13, w - 8, 1, ui::line);
+}
+
+bool uiToggle(Pyxora& g, float x, float y, float w, const std::string& label, bool& v) {
+  Rect r{x, y, w, 34};
+  bool sur = r.contains(g.mouseX(), g.mouseY());
+  bool vol = enFocus(g);
+  if (sur) g.canvas()->roundRectAA(x, y, w, 34, 3, ui::surface2);
+  g.text(x + 10, y + 10, label, ui::text, 2);
+  float sw = 44.f, sh = 22.f, sx = x + w - sw - 10.f, sy = y + 6.f;
+  g.canvas()->roundRectAA(sx, sy, sw, sh, 11, v ? ui::accent : rgb(50, 56, 64));
+  float kx = v ? sx + sw - sh + 2.f : sx + 2.f;
+  g.canvas()->roundRectAA(kx, sy + 2.f, sh - 4.f, sh - 4.f, 9, v ? ui::accentInk : ui::text);
+  if (vol) g.canvas()->roundRectStrokeAA(x, y, w, 34, 3, 1.f, ui::accent);
+  bool hit = (sur && g.click()) || (vol && focus().valide);
+  if (hit) v = !v;
+  return hit;
+}
+
+bool uiCycle(Pyxora& g, float x, float y, float w, const std::string& label, int& value,
+             const std::vector<std::string>& opts) {
+  Rect r{x, y, w, 34};
+  bool sur = r.contains(g.mouseX(), g.mouseY());
+  bool vol = enFocus(g);
+  if (sur) g.canvas()->roundRectAA(x, y, w, 34, 3, ui::surface2);
+  g.text(x + 10, y + 10, label, ui::text, 2);
+  int n = int(opts.size());
+  if (n <= 0) return false;
+  value = std::clamp(value, 0, n - 1);
+  float vx = x + w - 226.f, vw = 216.f;
+  g.canvas()->roundRectAA(vx, y + 4, vw, 26, 3, ui::surface3);
+  g.canvas()->roundRectStrokeAA(vx, y + 4, vw, 26, 3, 1.f, (sur || vol) ? ui::accent : ui::line);
+  g.text(vx + 8, y + 12, "<", (sur || vol) ? ui::accent : ui::dim, 2);
+  g.text(vx + vw - 18, y + 12, ">", (sur || vol) ? ui::accent : ui::dim, 2);
+  std::string cur = opts[size_t(value)];
+  float tw = g.textWidth(cur, 2);
+  g.text(vx + (vw - tw) * 0.5f, y + 12, truncateText(cur, 20), ui::text, 2);
+  if (vol) g.canvas()->roundRectStrokeAA(x, y, w, 34, 3, 1.f, ui::accent);
+  int before = value;
+  if (sur && g.click()) {
+    if (g.mouseX() < vx + 34.f) value = (value + n - 1) % n;
+    else if (g.mouseX() > vx + vw - 34.f) value = (value + 1) % n;
+    else value = (value + 1) % n;
+  }
+  if (vol && focus().valide) value = (value + 1) % n;
+  return value != before;
+}
+
+bool uiSlider(Pyxora& g, float x, float y, float w, const std::string& label, float& v,
+              float lo, float hi, const std::string& valText, int id, int& activeId) {
+  Rect r{x, y, w, 36};
+  bool sur = r.contains(g.mouseX(), g.mouseY());
+  bool vol = enFocus(g);
+  if (sur) g.canvas()->roundRectAA(x, y, w, 36, 3, ui::surface2);
+  g.text(x + 10, y + 11, label, ui::text, 2);
+  float bx = x + w - 292.f, bw = 196.f, by = y + 15.f, bh = 6.f;
+  g.canvas()->roundRectAA(bx, by, bw, bh, 3, rgb(48, 54, 62));
+  float t = std::clamp((v - lo) / std::max(1e-5f, hi - lo), 0.f, 1.f);
+  if (t > 0.005f) g.canvas()->roundRectAA(bx, by, bw * t, bh, 3, ui::accent);
+  g.canvas()->circleAA(bx + bw * t, by + bh * 0.5f, 7.f, ui::accent);
+  g.canvas()->circleAA(bx + bw * t, by + bh * 0.5f, 3.f, ui::accentInk);
+  g.text(x + w - 84.f, y + 11, valText, ui::text, 2);
+  if (vol) g.canvas()->roundRectStrokeAA(x, y, w, 36, 3, 1.f, ui::accent);
+  bool changed = false;
+  bool overBar = g.mouseX() >= bx - 8.f && g.mouseX() <= bx + bw + 8.f &&
+                 g.mouseY() >= y && g.mouseY() <= y + 36.f;
+  if (g.mouseDown() && (activeId == id || (activeId < 0 && overBar))) {
+    activeId = id;
+    float nt = std::clamp((g.mouseX() - bx) / bw, 0.f, 1.f);
+    float nv = lo + nt * (hi - lo);
+    if (std::fabs(nv - v) > 1e-4f) { v = nv; changed = true; }
+  }
+  if (!g.mouseDown() && activeId == id) activeId = -1;
+  return changed;
+}
+
+// Fond anime de l'accueil : grille en perspective, cristal filaire, poussiere.
+void drawHomeBackground(Pyxora& g, float t) {
+  Canvas& cv = *g.canvas();
+  const int w = g.width(), h = g.height();
+  g.clear(ui::bg);
+  const float horizon = 332.f;
+  cv.rect(0, int(horizon) - 1, w, 2, rgb(32, 38, 44));
+  for (int i = -10; i <= 10; ++i) {
+    float xb = 480.f + float(i) * 118.f;
+    g.line(480.f, horizon, xb, float(h), rgb(26, 31, 37));
+  }
+  float phase = std::fmod(t * 0.32f, 1.f);
+  for (int k = 0; k < 14; ++k) {
+    float z = (float(k) + phase) / 14.f;
+    float y = horizon + (float(h) - horizon) * z * z;
+    int c = 24 + int(24.f * z);
+    g.line(0.f, y, float(w), y, rgb(c, c + 5, c + 10));
+  }
+  for (int i = 0; i < 52; ++i) {
+    float seed = float(i) * 12.9898f;
+    float sx = std::fmod(seed * 73.13f + t * (5.f + float(i % 5) * 2.2f), float(w));
+    float sy = std::fmod(seed * 29.7f - t * (3.f + float(i % 3) * 2.6f) + float(h) * 4.f,
+                         float(h));
+    int a = 36 + (i % 4) * 18;
+    cv.rect(int(sx), int(sy), 2, 2, rgb(132, 140, 148, a));
+  }
+  // Octaedre filaire en rotation lente.
+  float vx[6] = {1, -1, 0, 0, 0, 0}, vy[6] = {0, 0, 1, -1, 0, 0}, vz[6] = {0, 0, 0, 0, 1, -1};
+  float ax = t * 0.31f, ay = t * 0.47f;
+  float px[6], py[6];
+  for (int i = 0; i < 6; ++i) {
+    float y1 = vy[i] * std::cos(ax) - vz[i] * std::sin(ax);
+    float z1 = vy[i] * std::sin(ax) + vz[i] * std::cos(ax);
+    float x2 = vx[i] * std::cos(ay) + z1 * std::sin(ay);
+    float z2 = -vx[i] * std::sin(ay) + z1 * std::cos(ay);
+    float f = 4.6f / (4.6f + z2);
+    px[i] = 744.f + x2 * 128.f * f;
+    py[i] = 286.f + y1 * 128.f * f;
+  }
+  for (int i = 0; i < 6; ++i)
+    for (int j = i + 1; j < 6; ++j) {
+      if ((i ^ 1) == j) continue;  // sommets opposes
+      g.line(px[i], py[i], px[j], py[j], rgb(82, 92, 102, 120));
+    }
+  for (int i = 0; i < 6; ++i) cv.circleAA(px[i], py[i], 2.6f, rgb(226, 170, 86, 110));
+  // Anneau orbital.
+  for (int k = 0; k < 40; ++k) {
+    float a0 = float(k) * 0.15708f + t * 0.4f;
+    float a1 = a0 + 0.06f;
+    g.line(744.f + std::cos(a0) * 168.f, 286.f + std::sin(a0) * 44.f,
+           744.f + std::cos(a1) * 168.f, 286.f + std::sin(a1) * 44.f, rgb(70, 78, 88, 90));
+  }
+}
+
 
 std::string truncateText(const std::string& s, size_t n) {
   return s.size() <= n ? s : s.substr(0, n);
@@ -126,8 +306,8 @@ void drawWrapped(Pyxora& g, float x, float y, const std::string& text, int maxCh
 void drawThumb(Pyxora& g, float x, float y, float w, float h, const gpx3::SaveSlot& s) {
   Canvas& cv = *g.canvas();
   if (s.thumb.empty() || s.thumbW == 0 || s.thumbH == 0) {
-    cv.roundRectAA(x, y, w, h, 6, rgb(24, 28, 44));
-    g.textCentered(x + w * 0.5f, y + h * 0.5f - 7, "VIDE", theme().discret, 2);
+    cv.roundRectAA(x, y, w, h, 4, ui::surface3);
+    g.textCentered(x + w * 0.5f, y + h * 0.5f - 7, "VIDE", ui::dim, 2);
     return;
   }
   int x0 = std::max(0, int(std::floor(x))), y0 = std::max(0, int(std::floor(y)));
@@ -345,6 +525,7 @@ int autoImport(Pyxora& g) {
 
 int main() {
   Pyxora g("GPX Game", W, H);
+  theme() = Theme{ui::bg, ui::surface, ui::surface3, ui::accent, ui::text, ui::dim};
   Settings settings;
   settings.load(g, "settings.cfg");
   ensureTree(g);
@@ -367,6 +548,7 @@ int main() {
   bool loaded = false, importPending = false, showSettings = false, showSaves = false;
   bool detailOpen = false;
   int detailIndex = -1, libCategory = 0;
+  int settingsTab = 0, settingsSub = 0, sliderActive = -1;
   struct SaveView {
     bool valid = false;
     gpx3::SaveSlot slot;
@@ -556,6 +738,16 @@ int main() {
   float settingsSaveT = 0.f;
   settings.apply(g);
 
+  auto enterRace = [&]() {
+    inRace = true;
+    if (!demo3d.inited) demo3d.init();
+    g.touchPad(true);
+    g.touchControls(false);
+    g.setRenderFrame([&](Pyxora& gg, float alpha) {
+      if (inRace) demo3d.render(gg, settings, alpha);
+    });
+  };
+
   int rc = g.run([&](Pyxora& g) {
     const float dt = g.dt();
     if (settingsDirty) {
@@ -568,78 +760,96 @@ int main() {
     focusFrame(g);
     if (statusT > 0) statusT -= dt;
     pollImport();
-    g.clear(rgb(10, 12, 20));
 
-    imguiBegin(g);
+    // Mode 3D natif : simulation a 60 Hz, rendu a la cadence d'affichage.
+    if (inRace) {
+      demo3d.update(g, dt, settings);
+      if (!demo3d.consumeExit()) return;
+      inRace = false;
+      g.clearRenderFrame();
+      g.touchPad(false);
+      g.touchControls(false);
+      setStatus("RETOUR A L'ACCUEIL", 2.f);
+    }
+
+    g.clear(ui::bg);
     const bool overlay = showSettings || showSaves || detailOpen;
     bool testSound = false, settingsChanged = false, closeSettings = false;
 
-    if (inRace) {
-      demo3d.frame(g, dt, settings);
-      if (button(g, "MENU", 8, 6, 76, 28)) inRace = false;
-    } else if (!loaded) {
+    if (!loaded) {
       // ------------------------------------------------------- ACCUEIL
-      vgradient(g, 0, 0, W, H, rgb(19, 24, 46), rgb(8, 10, 18));
-      g.canvas()->circleAA(90.f, 500.f, 290.f, rgb(62, 108, 232, 22));
-      g.canvas()->circleAA(880.f, 60.f, 250.f, rgb(132, 92, 230, 18));
-      g.text(54, 36, "GPX GAME", theme().texte, 5);
-      roundRect(g, 56, 94, 76, 4, 2, theme().accent);
-      g.text(56, 108, "JEUX ET VIDEOS GPX", theme().discret, 2);
-      if (button(g, "CHARGER UN JEU", 56, 166, 310, 44) && !overlay) beginImport();
-      if (button(g, "CONTINUER", 56, 218, 310, 44) && !overlay) {
+      drawHomeBackground(g, g.time());
+      Canvas& cv = *g.canvas();
+      cv.rect(0, 0, 356, H, rgb(10, 12, 15, 150));
+      cv.rect(356, 0, 1, H, rgb(42, 48, 55, 170));
+      g.text(54, 34, "GPX GAME", ui::text, 5);
+      cv.rect(56, 94, 76, 3, ui::accent);
+      g.text(56, 108, "JEUX ET VIDEOS GPX", ui::dim, 2);
+
+      if (flatButton(g, "CHARGER UN JEU", 56, 162, 310, 42, true) && !overlay) beginImport();
+      if (flatButton(g, "CONTINUER", 56, 212, 310, 42) && !overlay) {
         if (hasLast) {
           if (loadGame(lastBytes, lastName)) setStatus("DERNIER JEU RELANCE");
-        } else setStatus("AUCUN DERNIER JEU", 2.f);
+        } else {
+          setStatus("AUCUN DERNIER JEU", 2.f);
+        }
       }
-      if (button(g, "JEU DEMO", 56, 270, 310, 44) && !overlay) {
+      if (flatButton(g, "JEU DEMO", 56, 262, 310, 42) && !overlay) {
         if (loadGame(gpxDemoGame(), "DEMO")) setStatus("DEMO CHARGE");
       }
-      if (button(g, "PARAMETRES", 56, 322, 310, 44) && !overlay) showSettings = true;
-      if (button(g, "3D NATIF", 56, 426, 310, 44) && !overlay) { inRace = true; }
-      if (button(g, "VIDEO DEMO", 56, 374, 310, 44) && !overlay) {
+      if (flatButton(g, "3D NATIF", 56, 312, 310, 42) && !overlay) enterRace();
+      if (flatButton(g, "VIDEO DEMO", 56, 362, 310, 42) && !overlay) {
         if (loadGame(gpxvDemoVideo(), "VIDEO DEMO")) setStatus("VIDEO CHARGE");
       }
-      if (statusT > 0)
-        g.text(56, 484, truncateText(status, 42), colors::yellow, 2);
+      if (flatButton(g, "PARAMETRES", 56, 412, 310, 42) && !overlay) {
+        showSettings = true;
+        settingsTab = 0;
+        settingsSub = 0;
+      }
+      if (statusT > 0) g.text(56, 470, truncateText(status, 42), ui::accent, 2);
 
-      // Bibliotheque : cartes avec pochette, categories et metadonnees GPX3.
+      // Bibliotheque : panneau translucide sur l'animation de fond.
+      cv.roundRectAA(384, 92, 544, 420, 4, rgb(14, 17, 21, 190));
+      cv.roundRectStrokeAA(384, 92, 544, 420, 4, 1.f, rgb(46, 52, 59, 220));
       std::vector<std::string> cats{"TOUS"};
       for (const LibEntry& e : library) {
         if (std::find(cats.begin(), cats.end(), e.info.category) == cats.end())
           cats.push_back(e.info.category);
       }
       if (libCategory < 0 || libCategory >= int(cats.size())) libCategory = 0;
-      g.text(400, 106, "BIBLIOTHEQUE " + std::to_string(library.size()), theme().discret, 2);
-      if (button(g, truncateText(cats[size_t(libCategory)], 12), 736, 98, 168, 30) && !overlay) {
+      g.text(404, 108, "BIBLIOTHEQUE " + std::to_string(library.size()), ui::dim, 2);
+      if (flatButton(g, truncateText(cats[size_t(libCategory)], 12), 744, 102, 160, 30, false,
+                     false, 2) &&
+          !overlay) {
         libCategory = (libCategory + 1) % int(cats.size());
       }
       int shown = 0;
       for (size_t ei = 0; ei < library.size() && shown < 6; ++ei) {
         const LibEntry& e = library[ei];
         if (libCategory > 0 && e.info.category != cats[size_t(libCategory)]) continue;
-        float y = 140.f + shown * 62.f;
-        Rect card{400.f, y, 504.f, 56.f};
+        float y = 144.f + shown * 60.f;
+        Rect card{400.f, y, 512.f, 54.f};
         bool sur = card.contains(g.mouseX(), g.mouseY()) && !overlay;
-        roundRect(g, 400, y + 2, 504, 56, 12, rgb(0, 0, 0, 60));
-        roundRect(g, 400, y, 504, 56, 12, sur ? rgb(74, 88, 128) : rgb(44, 52, 78));
-        roundRect(g, 401, y + 1, 502, 54, 11, sur ? rgb(34, 42, 68) : rgb(22, 27, 42));
+        cv.roundRectAA(400, y, 512, 54, 4, sur ? ui::surface3 : ui::surface2);
+        cv.roundRectStrokeAA(400, y, 512, 54, 4, 1.f, sur ? ui::accent : ui::line);
         const Canvas* cover = coverFor(e);
         if (cover) {
-          blitFit(*g.canvas(), *cover, 406, y + 4, 96, 48);
+          blitFit(*g.canvas(), *cover, 406, y + 4, 92, 46);
         } else {
           uint32_t h = 2166136261u;
           for (char c : e.info.title) h = (h ^ uint8_t(c)) * 16777619u;
-          roundRect(g, 406, y + 4, 96, 48, 8,
-                    rgb(40 + int(h & 63), 52 + int((h >> 6) & 63), 92 + int((h >> 12) & 63)));
+          cv.roundRectAA(406, y + 4, 92, 46, 3,
+                         rgb(38 + int(h & 31), 42 + int((h >> 6) & 31),
+                             48 + int((h >> 12) & 31)));
           std::string ini = e.info.title.empty() ? "?" : e.info.title.substr(0, 1);
-          g.textCentered(454, y + 16, ini, colors::white, 3);
+          g.textCentered(452, y + 15, ini, ui::accent, 3);
         }
-        g.text(510, y + 8, truncateText(e.info.title, 26), theme().texte, 2);
+        g.text(508, y + 8, truncateText(e.info.title, 28), ui::text, 2);
         std::string meta = (e.info.kind == gpx3::GameKind::Video ? "[VIDEO] " : "") +
                            e.info.category;
         if (!e.info.version.empty()) meta += "  v" + e.info.version;
         if (!e.info.author.empty()) meta += "  " + e.info.author;
-        g.text(510, y + 32, truncateText(meta, 52), theme().discret, 1);
+        g.text(508, y + 32, truncateText(meta, 54), ui::dim, 1);
         if (sur && g.click()) {
           detailIndex = int(ei);
           detailOpen = true;
@@ -647,10 +857,10 @@ int main() {
         ++shown;
       }
       if (library.empty()) {
-        g.text(400, 150, "AUCUN JEU INSTALLE", theme().discret, 2);
-        g.text(400, 178, "CHARGER UN JEU OU IMPORTER UN .GPX3", theme().discret, 1);
+        g.text(404, 152, "AUCUN JEU INSTALLE", ui::dim, 2);
+        g.text(404, 180, "CHARGER UN JEU OU IMPORTER UN .GPX3", ui::dim, 1);
       } else if (shown == 0) {
-        g.text(400, 150, "AUCUN JEU DANS CETTE CATEGORIE", theme().discret, 2);
+        g.text(404, 152, "AUCUN JEU DANS CETTE CATEGORIE", ui::dim, 2);
       }
 
     } else {
@@ -697,66 +907,74 @@ int main() {
       }
       if (isVideo) video.draw(*g.canvas(), 0, 0, 3, settings.smooth, settings.scanlines);
       else if (isGpx3)
-        gpx::drawFrameBuffer(vm3.fb.data(), *g.canvas(), 0, 0, 3, settings.smooth, settings.scanlines);
+        gpx::drawFrameBuffer(vm3.fb.data(), *g.canvas(), 0, 0, 3, settings.smooth,
+                             settings.scanlines);
       else vm.draw(*g.canvas(), 0, 0, 3, settings.smooth, settings.scanlines);
 
-      // Petite barre de menu toujours accessible.
-      if (button(g, "MENU", 8, 6, 76, 28) && !overlay) showSettings = true;
-      if (!overlay && button(g, "PAUSE", 90, 6, 80, 28)) showSettings = true;
+      // Barre de jeu sobre, alignee sur le HUD 3D.
+      if (flatButton(g, "MENU", 8, 6, 76, 28, false, false, 1) && !overlay) {
+        showSettings = true;
+        settingsTab = 0;
+        settingsSub = 0;
+      }
+      if (!overlay && flatButton(g, "PAUSE", 90, 6, 80, 28, false, false, 1)) {
+        showSettings = true;
+        settingsTab = 0;
+        settingsSub = 0;
+      }
       if (!overlay && !isVideo) {
-        if (button(g, "SAUVER", 176, 6, 84, 28))
+        if (flatButton(g, "SAUVER", 176, 6, 84, 28, false, false, 1))
           setStatus(doSave(1) ? "SLOT 1 SAUVE" : "ECHEC SAUVEGARDE");
-        if (button(g, "SAVES", 266, 6, 80, 28)) {
+        if (flatButton(g, "SAVES", 266, 6, 80, 28, false, false, 1)) {
           refreshSaves();
           showSaves = true;
         }
-        if (button(g, "PHOTO", 352, 6, 80, 28)) {
+        if (flatButton(g, "PHOTO", 352, 6, 80, 28, false, false, 1)) {
           std::string sp = libPath(g, "screens/gpx_" + std::to_string(long(time(nullptr))) + ".bmp");
           setStatus(saveBmp(g, sp, currentFrame(), gpx::GW, gpx::GH, settings.photoScale)
                         ? "PHOTO ENREGISTREE"
                         : "ECHEC PHOTO");
         }
       }
-      if (statusT > 0) g.text(440, 14, truncateText(status, 30), colors::yellow, 1);
+      if (statusT > 0) g.text(444, 14, truncateText(status, 30), ui::accent, 1);
 
       if (settings.showFps) {
         char fb[40];
         std::snprintf(fb, sizeof fb, "%d FPS  %.1f MS", int(g.fps() + 0.5f),
                       double(g.frameMs()));
-        g.text(W - int(g.textWidth(fb, 1)) - 12, H - 18, fb, rgb(210, 216, 232), 1);
+        g.text(W - int(g.textWidth(fb, 1)) - 12, H - 18, fb, ui::dim, 1);
       }
       if (settings.debugInfo) {
         char db[96];
         std::snprintf(db, sizeof db, "RENDU %.2f MS  PRESENT %.2f MS  %s",
                       double(g.presentMs()), double(g.frameMs()),
                       isGpx3 ? "GPX3" : (isVideo ? "GPXV" : "GPXG"));
-        g.text(12, H - 36, db, rgb(160, 196, 255), 1);
+        g.text(12, H - 36, db, ui::ok, 1);
       }
 
       if (!overlay && !isVideo && (currentExited() || !currentError().empty())) {
         const std::string& err = currentError();
-        g.rect(0, 0, W, H, rgb(6, 8, 14, 170));
-        roundRect(g, 292, 152, 376, 236, 18, rgb(5, 6, 9, 225));
-        roundRect(g, 290, 148, 376, 236, 18, rgb(24, 28, 44, 252));
+        g.rect(0, 0, W, H, rgb(6, 8, 11, 195));
+        uiPanel(g, 292, 152, 376, 236);
         if (!err.empty()) {
-          g.textCentered(478, 174, "ERREUR", colors::red, 3);
-          g.textCentered(478, 214, truncateText(err, 54), theme().texte, 1);
+          g.textCentered(478, 174, "ERREUR", ui::danger, 3);
+          g.textCentered(478, 214, truncateText(err, 54), ui::text, 1);
           if (isGpx3) {
-            g.textCentered(478, 242, "PROGRAMME GPX3", theme().discret, 2);
+            g.textCentered(478, 242, "PROGRAMME GPX3", ui::dim, 2);
           } else {
             char pc[40];
             std::snprintf(pc, sizeof pc, "PC %04X", int(vm.pc));
-            g.textCentered(478, 242, pc, theme().discret, 2);
+            g.textCentered(478, 242, pc, ui::dim, 2);
           }
         } else {
-          g.textCentered(478, 174, "JEU TERMINE", colors::yellow, 3);
-          g.textCentered(478, 216, "MERCI D'AVOIR JOUE", theme().texte, 2);
+          g.textCentered(478, 174, "JEU TERMINE", ui::accent, 3);
+          g.textCentered(478, 216, "MERCI D'AVOIR JOUE", ui::text, 2);
         }
-        if (button(g, "REJOUER", 314, 300, 150, 44)) {
+        if (flatButton(g, "REJOUER", 314, 310, 150, 40)) {
           reloadCurrent();
           setStatus("");
         }
-        if (button(g, "ACCUEIL", 492, 300, 150, 44)) {
+        if (flatButton(g, "ACCUEIL", 492, 310, 150, 40)) {
           if (currentError().empty()) doSave(0);
           loaded = false;
           setStatus("");
@@ -767,32 +985,34 @@ int main() {
     // ------------------------------------------------------- Fiche jeu
     if (detailOpen && detailIndex >= 0 && detailIndex < int(library.size())) {
       const LibEntry& e = library[size_t(detailIndex)];
-      g.rect(0, 0, W, H, rgb(4, 6, 12, 195));
-      roundRect(g, 92, 58, 780, 426, 20, rgb(0, 0, 0, 120));
-      roundRect(g, 88, 52, 780, 426, 20, rgb(64, 76, 116));
-      roundRect(g, 90, 54, 776, 422, 18, rgb(20, 24, 40));
+      Canvas& cv = *g.canvas();
+      g.rect(0, 0, W, H, rgb(4, 6, 9, 190));
+      uiPanel(g, 88, 52, 780, 426);
       const Canvas* cover = coverFor(e);
       if (cover) {
-        blitFit(*g.canvas(), *cover, 118, 92, 320, 180);
+        blitFit(*g.canvas(), *cover, 116, 88, 320, 180);
       } else {
-        roundRect(g, 118, 92, 320, 180, 14, rgb(38, 48, 82));
-        g.textCentered(278, 166, truncateText(e.info.title, 18), theme().texte, 3);
+        cv.roundRectAA(116, 88, 320, 180, 4, ui::surface3);
+        g.textCentered(276, 162, truncateText(e.info.title, 18), ui::text, 3);
       }
-      roundRect(g, 118, 286, 150, 28, 14, rgb(58, 72, 116));
-      g.text(132, 294, truncateText(e.info.category, 18), rgb(214, 226, 255), 1);
-      g.text(118, 332, e.info.kind == gpx3::GameKind::Video ? "VIDEO GPX" : "JEU GPX", theme().discret, 1);
-      g.text(118, 352, "FORMAT " + std::string(e.info.kind == gpx3::GameKind::Gpx3 ? "GPX3" :
-                                               e.info.kind == gpx3::GameKind::Video ? "GPXV" : "GPXG"),
-             theme().discret, 1);
-      g.text(466, 94, truncateText(e.info.title, 22), colors::white, 3);
-      g.text(468, 136, e.info.author.empty() ? "AUTEUR INCONNU" : truncateText(e.info.author, 34),
-             rgb(170, 200, 255), 2);
+      cv.roundRectAA(116, 284, 150, 26, 3, ui::accentDim);
+      cv.roundRectStrokeAA(116, 284, 150, 26, 3, 1.f, ui::accent);
+      g.text(128, 292, truncateText(e.info.category, 18), ui::accent, 1);
+      g.text(116, 330, e.info.kind == gpx3::GameKind::Video ? "VIDEO GPX" : "JEU GPX",
+             ui::dim, 1);
+      g.text(116, 350,
+             "FORMAT " + std::string(e.info.kind == gpx3::GameKind::Gpx3 ? "GPX3" :
+                                     e.info.kind == gpx3::GameKind::Video ? "GPXV" : "GPXG"),
+             ui::dim, 1);
+      g.text(464, 90, truncateText(e.info.title, 22), ui::text, 3);
+      g.text(466, 132, e.info.author.empty() ? "AUTEUR INCONNU" : truncateText(e.info.author, 34),
+             ui::accent, 2);
       std::string vline = "VERSION " + (e.info.version.empty() ? std::string("1.0") : e.info.version);
-      g.text(468, 162, vline, theme().discret, 2);
-      g.text(468, 194, "DESCRIPTION", theme().discret, 1);
+      g.text(466, 158, vline, ui::dim, 2);
+      g.text(466, 190, "DESCRIPTION", ui::dim, 1);
       std::string desc = e.info.description.empty() ? "Aucune description fournie." : e.info.description;
-      drawWrapped(g, 468, 212, desc, 38, 2, theme().texte, 5);
-      if (button(g, "JOUER", 468, 414, 164, 42)) {
+      drawWrapped(g, 466, 208, desc, 38, 2, ui::text, 5);
+      if (flatButton(g, "JOUER", 466, 414, 164, 40, true)) {
         std::vector<uint8_t> b = g.readFile(libPath(g, e.file));
         if (b.empty()) {
           setStatus("FICHIER INTROUVABLE", 3.f);
@@ -804,7 +1024,7 @@ int main() {
         detailOpen = false;
         detailIndex = -1;
       }
-      if (button(g, "FERMER", 648, 414, 150, 42)) {
+      if (flatButton(g, "FERMER", 646, 414, 150, 40)) {
         detailOpen = false;
         detailIndex = -1;
       }
@@ -812,31 +1032,31 @@ int main() {
 
     // ------------------------------------------------------- Gestionnaire de sauvegardes
     if (showSaves && loaded && !isVideo) {
-      g.rect(0, 0, W, H, rgb(4, 6, 12, 200));
-      roundRect(g, 60, 25, 840, 490, 18, rgb(0, 0, 0, 120));
-      roundRect(g, 58, 22, 840, 490, 18, rgb(64, 76, 116));
-      roundRect(g, 60, 24, 836, 486, 17, rgb(18, 22, 36));
-      g.text(84, 40, "SAUVEGARDES", colors::white, 3);
-      g.text(360, 50, truncateText(gameName, 30), rgb(170, 200, 255), 2);
-      if (button(g, "FERMER", 790, 40, 92, 30)) showSaves = false;
+      Canvas& cv = *g.canvas();
+      g.rect(0, 0, W, H, rgb(4, 6, 9, 195));
+      uiPanel(g, 58, 22, 840, 490);
+      g.text(82, 38, "SAUVEGARDES", ui::text, 3);
+      cv.rect(82, 66, 48, 2, ui::accent);
+      g.text(360, 48, truncateText(gameName, 30), ui::accent, 2);
+      if (flatButton(g, "FERMER", 792, 38, 90, 30)) showSaves = false;
       for (int i = 0; i < 7; ++i) {
         int col = i % 4, row = i / 4;
         float tx = 78.f + col * 200.f;
         float ty = 96.f + row * 196.f;
         bool sur = Rect{tx, ty, 184, 178}.contains(g.mouseX(), g.mouseY());
-        roundRect(g, tx - 2, ty - 2, 188, 182, 14, sur ? rgb(104, 140, 228) : rgb(48, 58, 88));
-        roundRect(g, tx, ty, 184, 178, 12, rgb(26, 32, 52));
+        cv.roundRectAA(tx, ty, 184, 178, 4, ui::surface2);
+        cv.roundRectStrokeAA(tx, ty, 184, 178, 4, 1.f, sur ? ui::accent : ui::line);
         const SaveView& sv = saveViews[i];
         drawThumb(g, tx + 12, ty + 8, 160, 90, sv.valid ? sv.slot : gpx3::SaveSlot());
         std::string label = i == 0 ? "AUTO" : "SLOT " + std::to_string(i);
-        g.text(tx + 12, ty + 104, label, rgb(170, 200, 255), 2);
+        g.text(tx + 12, ty + 104, label, ui::accent, 2);
         if (sv.valid) {
           g.text(tx + 12, ty + 124,
-                 truncateText(sv.slot.name + "  " + saveDate(sv.slot.timestamp), 32), theme().discret, 1);
+                 truncateText(sv.slot.name + "  " + saveDate(sv.slot.timestamp), 32), ui::dim, 1);
         } else {
-          g.text(tx + 12, ty + 124, "EMPLACEMENT LIBRE", theme().discret, 1);
+          g.text(tx + 12, ty + 124, "EMPLACEMENT LIBRE", ui::dim, 1);
         }
-        if (button(g, "JOUER", tx + 10, ty + 142, 76, 28) && sv.valid) {
+        if (flatButton(g, "JOUER", tx + 10, ty + 142, 76, 28, false, false, 1) && sv.valid) {
           if (loadSaveSlot(i)) {
             showSaves = false;
             setStatus("SAUVEGARDE CHARGE");
@@ -844,57 +1064,211 @@ int main() {
             setStatus("SAUVEGARDE INCOMPATIBLE", 3.f);
           }
         }
-        if (button(g, "SAUVER", tx + 94, ty + 142, 82, 28)) {
+        if (flatButton(g, "SAUVER", tx + 94, ty + 142, 82, 28, false, false, 1)) {
           setStatus(doSave(i) ? (i == 0 ? "AUTO SAUVE" : "SLOT SAUVE") : "ECHEC SAUVEGARDE");
         }
       }
     }
 
-    // ------------------------------------------------------- ImGui : parametres
+    // ------------------------------------------------------- Parametres (menu natif)
     if (showSettings) {
-      ImVec2 ds = ImGui::GetIO().DisplaySize;
-      ImVec2 ws(780, loaded ? 500.f : 420.f);
-      ImGui::SetNextWindowPos(ImVec2((ds.x - ws.x) * 0.5f, (ds.y - ws.y) * 0.5f), ImGuiCond_Always);
-      ImGui::SetNextWindowSize(ws, ImGuiCond_Always);
-      bool open = true;
-      if (ImGui::Begin("PARAMETRES", &open,
-                       ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoMove)) {
-        if (loaded) {
-          ImGui::TextColored(ImVec4(1.f, 0.85f, 0.35f, 1.f), "JEU EN PAUSE");
-          if (ImGui::Button("REPRENDRE", ImVec2(150, 34))) closeSettings = true;
-          ImGui::SameLine();
-          if (ImGui::Button("RECOMMENCER", ImVec2(170, 34))) {
-            reloadCurrent();
-            closeSettings = true;
-          }
-          ImGui::SameLine();
-          if (ImGui::Button("CHARGER", ImVec2(130, 34))) {
-            closeSettings = true;
-            beginImport();
-          }
-          ImGui::SameLine();
-          if (ImGui::Button("SAUVES", ImVec2(120, 34))) {
-            closeSettings = true;
-            refreshSaves();
-            showSaves = true;
-          }
-          ImGui::SameLine();
-          if (ImGui::Button("ACCUEIL", ImVec2(130, 34))) {
-            closeSettings = true;
-            if (!isVideo && currentError().empty()) doSave(0);
-            loaded = false;
-            isVideo = false;
-          }
-          ImGui::Separator();
+      Canvas& cv = *g.canvas();
+      g.rect(0, 0, W, H, rgb(6, 8, 11, 170));
+      uiPanel(g, 80, 32, 800, 476, 240);
+      g.text(102, 48, "PARAMETRES", ui::text, 3);
+      cv.rect(102, 76, 48, 2, ui::accent);
+      if (flatButton(g, "FERMER", 768, 44, 92, 30)) closeSettings = true;
+
+      float bodyY = 88.f;
+      if (loaded) {
+        g.text(102, 84, "JEU EN PAUSE", ui::accent, 2);
+        if (flatButton(g, "REPRENDRE", 102, 106, 132, 32, true)) closeSettings = true;
+        if (flatButton(g, "RECOMMENCER", 244, 106, 150, 32)) {
+          reloadCurrent();
+          closeSettings = true;
         }
-        if (settingsBody(settings, testSound)) settingsChanged = true;
-        if (!loaded) {
-          ImGui::Spacing();
-          if (ImGui::Button("FERMER", ImVec2(160, 36))) closeSettings = true;
+        if (flatButton(g, "SAUVEGARDES", 404, 106, 140, 32)) {
+          refreshSaves();
+          showSaves = true;
+          showSettings = false;
+        }
+        if (flatButton(g, "ACCUEIL", 554, 106, 120, 32)) {
+          if (!isVideo && currentError().empty()) doSave(0);
+          loaded = false;
+          isVideo = false;
+          isGpx3 = false;
+          closeSettings = true;
+        }
+        bodyY = 156.f;
+      }
+
+      const char* tabs[] = {"AUDIO", "AFFICHAGE", "COMMANDES", "QUALITE 3D", "SYSTEME"};
+      const float sx = 96.f, sw = 176.f;
+      for (int i = 0; i < 5; ++i) {
+        float ty = bodyY + float(i) * 42.f;
+        bool sel = settingsTab == i;
+        Rect r{sx, ty, sw, 36};
+        bool sur = r.contains(g.mouseX(), g.mouseY());
+        cv.roundRectAA(sx, ty, sw, 36, 3, sel ? ui::surface3 : (sur ? ui::surface2 : ui::surface));
+        if (sel) cv.rect(sx, ty + 6, 3, 24, ui::accent);
+        cv.roundRectStrokeAA(sx, ty, sw, 36, 3, 1.f,
+                             sel ? ui::accent : (sur ? ui::accentDim : ui::line));
+        g.text(sx + 16, ty + 11, tabs[i], sel ? ui::accent : ui::text, 2);
+        if (sur && g.click()) {
+          settingsTab = i;
+          settingsSub = 0;
         }
       }
-      ImGui::End();
-      if (!open) closeSettings = true;
+
+      if (!g.mouseDown()) sliderActive = -1;
+      const float cx = 292.f, cw = 568.f;
+      float y = bodyY;
+      auto fmtPct = [](float v) {
+        char b[16];
+        std::snprintf(b, sizeof b, "%.0f%%", double(v));
+        return std::string(b);
+      };
+
+      if (settingsSub == 1) {
+        // Sous-menu : options avancees du rendu 3D.
+        if (flatButton(g, "RETOUR", cx + cw - 150.f, bodyY - 2.f, 150, 30)) settingsSub = 0;
+        y += 32.f;
+        uiSection(g, cx, y, cw, "RENDU 3D AVANCE");
+        y += 24.f;
+        int res = settings.internalRes;
+        if (uiCycle(g, cx, y, cw, "RESOLUTION INTERNE", res, {"640 X 360", "960 X 540", "1280 X 720"})) {
+          settings.internalRes = res;
+          settingsChanged = true;
+        }
+        y += 38.f;
+        if (uiToggle(g, cx, y, cw, "TEXTURES PBR", settings.textures)) settingsChanged = true;
+        y += 38.f;
+        if (uiToggle(g, cx, y, cw, "OMBRES PORTEES", settings.shadows)) settingsChanged = true;
+        y += 38.f;
+        if (uiToggle(g, cx, y, cw, "BLOOM ET PARTICULES", settings.effects)) settingsChanged = true;
+        y += 38.f;
+        if (uiToggle(g, cx, y, cw, "RESOLUTION DYNAMIQUE", settings.dynamicRes)) settingsChanged = true;
+        y += 38.f;
+        if (uiSlider(g, cx, y, cw, "DISTANCE LOD", settings.lod, 50.f, 150.f,
+                     fmtPct(settings.lod), 20, sliderActive))
+          settingsChanged = true;
+      } else if (settingsTab == 0) {
+        uiSection(g, cx, y, cw, "MIXAGE");
+        y += 24.f;
+        if (uiToggle(g, cx, y, cw, "COUPER LE SON", settings.mute)) settingsChanged = true;
+        y += 38.f;
+        if (uiSlider(g, cx, y, cw, "VOLUME GENERAL", settings.master, 0.f, 100.f,
+                     fmtPct(settings.master), 0, sliderActive))
+          settingsChanged = true;
+        y += 38.f;
+        if (uiSlider(g, cx, y, cw, "MUSIQUE", settings.music, 0.f, 100.f, fmtPct(settings.music),
+                     1, sliderActive))
+          settingsChanged = true;
+        y += 38.f;
+        if (uiSlider(g, cx, y, cw, "EFFETS", settings.sfx, 0.f, 100.f, fmtPct(settings.sfx), 2,
+                     sliderActive))
+          settingsChanged = true;
+        y += 38.f;
+        if (uiSlider(g, cx, y, cw, "AMBIANCES", settings.ambience, 0.f, 100.f,
+                     fmtPct(settings.ambience), 3, sliderActive))
+          settingsChanged = true;
+        y += 40.f;
+        uiSection(g, cx, y, cw, "SORTIE AUDIO");
+        y += 24.f;
+        if (uiCycle(g, cx, y, cw, "PERIPHERIQUE", settings.audioDevice,
+                    {"AUTOMATIQUE", "HAUT-PARLEUR", "CASQUE"}))
+          settingsChanged = true;
+        y += 40.f;
+        if (flatButton(g, "TESTER LE SON", cx, y, 200, 32)) testSound = true;
+      } else if (settingsTab == 1) {
+        uiSection(g, cx, y, cw, "CADENCE");
+        y += 24.f;
+        int fpsIdx = settings.fpsLimit == 30 ? 0 : settings.fpsLimit == 60 ? 1
+                   : settings.fpsLimit == 120 ? 2 : settings.fpsLimit == 144 ? 3 : 4;
+        if (uiCycle(g, cx, y, cw, "LIMITE FPS", fpsIdx,
+                    {"30 FPS", "60 FPS", "120 FPS", "144 FPS", "ILLIMITE"})) {
+          static const int vals[5] = {30, 60, 120, 144, 0};
+          settings.fpsLimit = vals[std::clamp(fpsIdx, 0, 4)];
+          settingsChanged = true;
+        }
+        y += 38.f;
+        if (uiToggle(g, cx, y, cw, "SYNCHRONISATION VERTICALE", settings.vsync)) settingsChanged = true;
+        y += 40.f;
+        uiSection(g, cx, y, cw, "ECRAN");
+        y += 24.f;
+        if (uiToggle(g, cx, y, cw, "AFFICHER LES FPS", settings.showFps)) settingsChanged = true;
+        y += 38.f;
+        if (uiToggle(g, cx, y, cw, "DIAGNOSTIC DETAILLE", settings.debugInfo)) settingsChanged = true;
+        y += 38.f;
+        if (uiToggle(g, cx, y, cw, "LISSAGE 2D", settings.smooth)) settingsChanged = true;
+        y += 38.f;
+        if (uiToggle(g, cx, y, cw, "LIGNES DE BALAYAGE", settings.scanlines)) settingsChanged = true;
+      } else if (settingsTab == 2) {
+        uiSection(g, cx, y, cw, "CONTROLES TACTILES");
+        y += 24.f;
+        if (uiSlider(g, cx, y, cw, "TAILLE DU PAD", settings.padScale, 70.f, 140.f,
+                     fmtPct(settings.padScale), 10, sliderActive))
+          settingsChanged = true;
+        y += 38.f;
+        if (uiToggle(g, cx, y, cw, "MODE GAUCHER", settings.padLeft)) settingsChanged = true;
+        y += 38.f;
+        if (uiToggle(g, cx, y, cw, "AFFICHER LE PAD EN JEU", settings.showPad)) settingsChanged = true;
+        y += 40.f;
+        uiSection(g, cx, y, cw, "JEU");
+        y += 24.f;
+        if (uiSlider(g, cx, y, cw, "SENSIBILITE", settings.sensitivity, 50.f, 200.f,
+                     fmtPct(settings.sensitivity), 11, sliderActive))
+          settingsChanged = true;
+        y += 38.f;
+        if (uiToggle(g, cx, y, cw, "INVERSER AXE VERTICAL", settings.invertY)) settingsChanged = true;
+        y += 38.f;
+        int speedIdx = std::clamp(settings.speed - 1, 0, 2);
+        if (uiCycle(g, cx, y, cw, "VITESSE D'EMULATION", speedIdx, {"1X", "2X", "3X"})) {
+          settings.speed = speedIdx + 1;
+          settingsChanged = true;
+        }
+      } else if (settingsTab == 3) {
+        uiSection(g, cx, y, cw, "PROFIL DE QUALITE");
+        y += 24.f;
+        if (uiCycle(g, cx, y, cw, "PROFIL", settings.quality,
+                    {"ECONOMIE", "EQUILIBRE", "ULTRA"})) {
+          settings.applyQuality(settings.quality);
+          settingsChanged = true;
+        }
+        y += 40.f;
+        g.text(cx + 4, y, "ECONOMIE : 640X360, SANS OMBRES NI EFFETS", ui::dim, 1);
+        y += 16.f;
+        g.text(cx + 4, y, "EQUILIBRE : 960X540, OMBRES, BLOOM ET FXAA", ui::dim, 1);
+        y += 16.f;
+        g.text(cx + 4, y, "ULTRA : 1280X720, LOD ETENDU, BLOOM RENFORCE", ui::dim, 1);
+        y += 30.f;
+        if (flatButton(g, "OPTIONS AVANCEES", cx, y, 240, 34)) settingsSub = 1;
+      } else {
+        uiSection(g, cx, y, cw, "SAUVEGARDES");
+        y += 24.f;
+        if (uiToggle(g, cx, y, cw, "SAUVEGARDE AUTOMATIQUE", settings.autoSave)) settingsChanged = true;
+        y += 38.f;
+        if (uiToggle(g, cx, y, cw, "MINIATURES DANS LES SAUVEGARDES", settings.saveThumbs))
+          settingsChanged = true;
+        y += 38.f;
+        int photoIdx = std::clamp(settings.photoScale - 1, 0, 2);
+        if (uiCycle(g, cx, y, cw, "QUALITE DES PHOTOS", photoIdx, {"1X", "2X", "3X"})) {
+          settings.photoScale = photoIdx + 1;
+          settingsChanged = true;
+        }
+        y += 40.f;
+        uiSection(g, cx, y, cw, "MAINTENANCE");
+        y += 24.f;
+        if (flatButton(g, "REINITIALISER LES REGLAGES", cx, y, 280, 34)) {
+          settings = Settings();
+          settings.applyQuality(1);
+          settings.apply(g);
+          settings.save(g);
+          settingsDirty = false;
+          settingsChanged = false;
+        }
+      }
+
       if (testSound) g.play(sTest, 0.7f);
       if (closeSettings) {
         showSettings = false;
@@ -910,13 +1284,8 @@ int main() {
       }
     }
 
-    imguiRender(g);
-
-    if (inRace) {
-      g.touchPad(true);
-      g.touchControls(false);
-    } else if (loaded && !overlay && settings.showPad && !isVideo && !currentExited() &&
-               currentError().empty()) {
+    if (loaded && !overlay && settings.showPad && !isVideo && !currentExited() &&
+        currentError().empty()) {
       g.touchPad(true);
       g.touchControls(false);
     } else {

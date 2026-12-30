@@ -323,26 +323,47 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
   public void surfaceDestroyed(SurfaceHolder h) {}
   @Override protected void onDestroy() { nativeQuit(); super.onDestroy(); }
   boolean glInit, glFail, glEver; EGLDisplay eD; EGLSurface eS; EGLContext eC; int glTex; java.nio.FloatBuffer qv;
+  int glPr, glBackend = 2, glEpoch = 0;
   int sh(int t, String s) { int h = glCreateShader(t); glShaderSource(h, s); glCompileShader(h); return h; }
   void killGL() {
     try { EGL14.eglMakeCurrent(eD, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
       if (eS != null) EGL14.eglDestroySurface(eD, eS); if (eC != null) EGL14.eglDestroyContext(eD, eC); } catch (Throwable t) {}
     eS = null; eC = null;
   }
+  boolean tryGL(int version) {
+    int rend = version >= 3 ? 0x40 : EGL14.EGL_OPENGL_ES2_BIT;
+    int depth = version >= 3 ? 24 : 16;
+    int[] ca = {EGL14.EGL_RENDERABLE_TYPE, rend, EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_DEPTH_SIZE, depth, EGL14.EGL_NONE};
+    EGLConfig[] cf = new EGLConfig[1]; int[] n = new int[1];
+    if (!EGL14.eglChooseConfig(eD, ca, 0, cf, 0, 1, n, 0) || n[0] < 1) return false;
+    EGLContext c = EGL14.eglCreateContext(eD, cf[0], EGL14.EGL_NO_CONTEXT, new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, version, EGL14.EGL_NONE}, 0);
+    if (c == null || c == EGL14.EGL_NO_CONTEXT) return false;
+    EGLSurface s = EGL14.eglCreateWindowSurface(eD, cf[0], holder.getSurface(), new int[]{EGL14.EGL_NONE}, 0);
+    if (s == null || s == EGL14.EGL_NO_SURFACE) { EGL14.eglDestroyContext(eD, c); return false; }
+    if (!EGL14.eglMakeCurrent(eD, s, s, c)) { EGL14.eglDestroyContext(eD, c); EGL14.eglDestroySurface(eD, s); return false; }
+    eC = c; eS = s; return true;
+  }
   void initGL() {
     eD = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
     int[] v = new int[2]; EGL14.eglInitialize(eD, v, 0, v, 1);
-    int[] ca = {EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_DEPTH_SIZE, 16, EGL14.EGL_NONE};
-    EGLConfig[] cf = new EGLConfig[1]; int[] n = new int[1];
-    EGL14.eglChooseConfig(eD, ca, 0, cf, 0, 1, n, 0);
-    if (n[0] < 1) throw new RuntimeException("cfg");
-    eC = EGL14.eglCreateContext(eD, cf[0], EGL14.EGL_NO_CONTEXT, new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
-    eS = EGL14.eglCreateWindowSurface(eD, cf[0], holder.getSurface(), new int[]{EGL14.EGL_NONE}, 0);
-    if (!EGL14.eglMakeCurrent(eD, eS, eS, eC)) throw new RuntimeException("egl");
+    int backend = 0;
+    try { if (tryGL(3)) backend = 3; } catch (Throwable ignored) {}
+    if (backend == 0) {
+      try {
+        killGL();
+        eD = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        EGL14.eglInitialize(eD, v, 0, v, 1);
+        if (!tryGL(2)) throw new RuntimeException("egl");
+        backend = 2;
+      } catch (Throwable t) { throw new RuntimeException("egl"); }
+    }
+    glBackend = backend;
+    ++glEpoch;
     try { EGL14.eglSwapInterval(eD, vsync ? 1 : 0); } catch (Throwable ignored) {}
     int vs = sh(GL_VERTEX_SHADER, "attribute vec2 p;varying vec2 t;void main(){t=vec2(p.x*.5+.5,.5-p.y*.5);gl_Position=vec4(p,0.,1.);}");
     int fs = sh(GL_FRAGMENT_SHADER, "precision mediump float;varying vec2 t;uniform sampler2D s;void main(){gl_FragColor=vec4(texture2D(s,t).bgr,1.);}");
     int pr = glCreateProgram(); glAttachShader(pr, vs); glAttachShader(pr, fs); glBindAttribLocation(pr, 0, "p"); glLinkProgram(pr); glUseProgram(pr);
+    glPr = pr;
     int[] tx = new int[1]; glGenTextures(1, tx, 0); glTex = tx[0]; glBindTexture(GL_TEXTURE_2D, glTex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -351,6 +372,28 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
     qv.put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1}); qv.position(0);
     glEnableVertexAttribArray(0); glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, qv);
   }
+  // Prepare une frame 3D GPU : contexte EGL courant sur le thread natif,
+  // viewport letterbox et nettoyage memoire. Retourne 2/3, ou 0 si echec.
+  int gpuBegin() {
+    if (glFail) return 0;
+    if (!glInit) {
+      try { initGL(); glInit = true; glEver = true; }
+      catch (Throwable t) { killGL(); glInit = false; if (!glEver) glFail = true; return 0; }
+    }
+    int W = sv.getWidth(), H = sv.getHeight(); if (W <= 0 || H <= 0) return 0;
+    float s = Math.min((float) W / cw, (float) H / ch);
+    int dw = (int) (cw * s), dh = (int) (ch * s);
+    dst.set((W - dw) / 2, (H - dh) / 2, (W + dw) / 2, (H + dh) / 2);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glViewport(0, 0, W, H); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+    glViewport(dst.left, H - dst.bottom, dw, dh);
+    return glBackend;
+  }
+  void gpuEnd() {
+    if (!glInit) return;
+    if (!EGL14.eglSwapBuffers(eD, eS)) { killGL(); glInit = false; }
+  }
+  int gpuEpoch() { return glEpoch; }
   void frame() {
     if (glFail) { frameSoft(); return; }
     if (!glInit) {
@@ -361,6 +404,18 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
     float s = Math.min((float) W / cw, (float) H / ch);
     int dw = (int) (cw * s), dh = (int) (ch * s);
     dst.set((W - dw) / 2, (H - dh) / 2, (W + dw) / 2, (H + dh) / 2);
+    // Remet l'etat GL utilise par le present 2D (le moteur 3D GPU partage
+    // le meme contexte EGL et laisse des liaisons actives).
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glDisable(GL_SCISSOR_TEST);
+    glColorMask(true, true, true, true); glDepthMask(false);
+    glBindBuffer(GL_ARRAY_BUFFER, 0); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    glUseProgram(glPr);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, glTex);
+    glEnableVertexAttribArray(0);
+    glDisableVertexAttribArray(1); glDisableVertexAttribArray(2); glDisableVertexAttribArray(3);
+    glVertexAttribPointer(0, 2, GL_FLOAT, false, 0, qv);
     glViewport(0, 0, W, H); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
     glViewport(dst.left, H - dst.bottom, dw, dh);
     fb.position(0);

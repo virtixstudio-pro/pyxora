@@ -105,12 +105,39 @@ class Canvas {
   void put(int x, int y, uint32_t argb) { px_[size_t(y) * w_ + x] = argb; }
   uint32_t get(int x, int y) const { return px_[size_t(y) * w_ + x]; }
 
-  void clear(Color c) { std::fill(px_.begin(), px_.end(), c.pack()); }
+  void clear(Color c) {
+    alphaOverlay_ = false;
+    std::fill(px_.begin(), px_.end(), c.pack());
+  }
+  // Mode surcouche : le canvas devient transparent et compose en alpha
+  // source-sur pour etre superpose a une image rendue par le GPU.
+  void beginOverlay() {
+    alphaOverlay_ = true;
+    std::fill(px_.begin(), px_.end(), 0u);
+  }
+  void endOverlay() { alphaOverlay_ = false; }
+  bool alphaOverlay() const { return alphaOverlay_; }
 
   void pixel(int x, int y, Color c) {
     if (unsigned(x) >= unsigned(w_) || unsigned(y) >= unsigned(h_) || c.a == 0) return;
     uint32_t& d = px_[size_t(y) * w_ + x];
     if (c.a == 255) { d = c.pack(); return; }
+    if (alphaOverlay_) {
+      uint32_t da = d >> 24;
+      if (da == 0) {
+        d = (uint32_t(c.a) << 24) | (uint32_t(c.r) << 16) | (uint32_t(c.g) << 8) | c.b;
+        return;
+      }
+      float sa = float(c.a) / 255.f, sd = float(da) / 255.f;
+      float outA = sa + sd * (1.f - sa);
+      float k = sd * (1.f - sa);
+      uint32_t r = uint32_t((c.r * sa + float((d >> 16) & 255) * k) / outA + 0.5f);
+      uint32_t g = uint32_t((c.g * sa + float((d >> 8) & 255) * k) / outA + 0.5f);
+      uint32_t b = uint32_t((c.b * sa + float(d & 255) * k) / outA + 0.5f);
+      uint32_t a = uint32_t(outA * 255.f + 0.5f);
+      d = (a << 24) | (std::min(r, 255u) << 16) | (std::min(g, 255u) << 8) | std::min(b, 255u);
+      return;
+    }
     uint32_t a = c.a, ia = 255 - a;
     uint32_t r = (c.r * a + ((d >> 16) & 255) * ia) / 255;
     uint32_t g = (c.g * a + ((d >> 8) & 255) * ia) / 255;
@@ -320,6 +347,7 @@ class Canvas {
  private:
   int w_, h_;
   std::vector<uint32_t> px_;
+  bool alphaOverlay_ = false;
 };
 
 // ----------------------------------------------------- sprites en ASCII art
@@ -887,6 +915,10 @@ class Platform {  // à implémenter par OS (voir platform_x11.cpp)
   // Sortie audio : 0 auto, 1 haut-parleur, 2 casque.
   virtual void setAudioRoute(int route) { audioRoute_ = route; }
   int audioRoute() const { return audioRoute_; }
+  // Rendu 3D GPU (Android GLES) : 0 indisponible, 2 GLES2, 3 GLES3.
+  virtual int gpuBegin() { return 0; }
+  virtual void gpuEnd() {}
+  virtual unsigned gpuEpoch() const { return 0; }
   // Import utilisateur : selecteur de fichier sur Android, fichier local ailleurs.
   virtual bool requestImport() { return false; }
   // 0 = en attente, 1 = texte pret, -1 = annule ou erreur.
@@ -905,6 +937,11 @@ struct Game {
   virtual void draw(Canvas&) {}
   // Mesures reelles apres presentation : periode entre images et temps de rendu.
   virtual void onFrameStats(double, double) {}
+  // Vrai si la frame a deja ete presentee par le GPU (saute present 2D).
+  virtual bool consumeGpuFrame() { return false; }
+  // Rendu a la cadence d'affichage, independant du pas fixe de simulation.
+  virtual bool wantsRenderFrame() const { return false; }
+  virtual void renderFrame(Canvas&, double) {}
 };
 
 inline int runOn(Platform& plat, Game& g, int w, int h) {
@@ -937,10 +974,16 @@ inline int runOn(Platform& plat, Game& g, int w, int h) {
       ran = true;
       polled = false;
     }
-    if (ran) {
+    const bool renderEveryFrame = g.wantsRenderFrame();
+    if (ran || renderEveryFrame) {
       const double t0 = plat.time();
-      g.draw(canvas);
-      plat.present(canvas);
+      if (renderEveryFrame) {
+        const double alpha = std::clamp(acc / step, 0.0, 1.0);
+        g.renderFrame(canvas, alpha);
+      } else {
+        g.draw(canvas);
+      }
+      if (!g.consumeGpuFrame()) plat.present(canvas);
       const double t1 = plat.time();
       const double wall = t1 > frameStart ? t1 - frameStart : 0.0;
       if (lastPresent > 0 && t1 > lastPresent) {
@@ -1092,6 +1135,38 @@ class Pyxora : public Game {
   }
   void setAudioDevice(int route) {
     if (plat_) plat_->setAudioRoute(std::clamp(route, 0, 2));
+  }
+  // Rendu 3D GPU : prepare la cible (viewport letterbox), puis presente la
+  // frame avec sa surcouche HUD sans repasser par le present 2D logiciel.
+  int gpuBegin() {
+    gpuFrameDone_ = false;
+    return plat_ ? plat_->gpuBegin() : 0;
+  }
+  unsigned gpuEpoch() const { return plat_ ? plat_->gpuEpoch() : 0u; }
+  void gpuEnd() {
+    if (plat_) plat_->gpuEnd();
+    gpuFrameDone_ = true;
+  }
+  bool consumeGpuFrame() override {
+    bool v = gpuFrameDone_;
+    gpuFrameDone_ = false;
+    return v;
+  }
+  // Rendu continu (3D GPU) : le jeu dessine lui-meme hors du pas fixe.
+  void setRenderFrame(std::function<void(Pyxora&, float)> fn) { renderFrame_ = std::move(fn); }
+  void clearRenderFrame() { renderFrame_ = nullptr; }
+  bool wantsRenderFrame() const override { return bool(renderFrame_); }
+  void renderFrame(Canvas& c, double alpha) override {
+    cv_ = &c;
+    renderAlpha_ = float(alpha);
+    if (renderFrame_) renderFrame_(*this, renderAlpha_);
+  }
+  float renderAlpha() const { return renderAlpha_; }
+  // Pad / controles tactiles dessines dans le canvas courant (surcouche HUD).
+  void drawTouchOverlay() {
+    if (!cv_ || !in_) return;
+    if (padUi_) drawPadControls();
+    else if (touchUi_) drawTouchControls();
   }
   void onFrameStats(double fps, double busyMs) override {
     realFps_ = float(fps);
@@ -1679,6 +1754,9 @@ class Pyxora : public Game {
   bool audioMute_ = false;
   float padScale_ = 1.f;
   bool padLeft_ = false;
+  bool gpuFrameDone_ = false;
+  std::function<void(Pyxora&, float)> renderFrame_;
+  float renderAlpha_ = 0.f;
 };
 
 }  // namespace pyx

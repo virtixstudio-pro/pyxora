@@ -1,6 +1,7 @@
 // Copyright (c) 2026 VIRTIX STUDIO. Tous droits reserves.
 // Tests sans fenetre : pas fixe, limitation de cadence et mesures reelles de frame.
 #include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <thread>
@@ -62,6 +63,39 @@ void testFixedStepAndCap() {
   CHECK(game.lastBusy < 50.0);
 }
 
+struct SplitGame : pyx::Game {
+  int updates = 0, renders = 0, rendersWithoutUpdate = 0;
+  bool wantRender = true;
+  float minAlpha = 2.f, maxAlpha = -1.f;
+  bool updateHappened = false;
+  void update(float, pyx::Input& in) override {
+    ++updates;
+    updateHappened = true;
+    if (updates >= 12) in.quit = true;
+  }
+  bool wantsRenderFrame() const override { return wantRender; }
+  void renderFrame(pyx::Canvas&, double alpha) override {
+    ++renders;
+    if (!updateHappened) ++rendersWithoutUpdate;
+    minAlpha = std::min(minAlpha, float(alpha));
+    maxAlpha = std::max(maxAlpha, float(alpha));
+  }
+};
+
+void testRenderDecoupledFromFixedStep() {
+  FakePlatform plat;
+  plat.configureDisplay(144, false);
+  SplitGame game;
+  int rc = pyx::runOn(plat, game, 320, 180);
+  CHECK(rc == 0);
+  CHECK(game.updates == 12);
+  // Le rendu continu peut depasser le nombre de pas de simulation 60 Hz.
+  CHECK(game.renders >= game.updates);
+  CHECK(game.rendersWithoutUpdate > 0);
+  CHECK(game.minAlpha >= 0.f && game.maxAlpha <= 1.f);
+  CHECK(game.maxAlpha > 0.5f);
+}
+
 void testUncappedAndDisplayState() {
   FakePlatform plat;
   plat.configureDisplay(0, true);
@@ -82,6 +116,7 @@ void testUncappedAndDisplayState() {
 
 int main() {
   testFixedStepAndCap();
+  testRenderDecoupledFromFixedStep();
   testUncappedAndDisplayState();
   if (g_fail) {
     std::fprintf(stderr, "%d echec(s)\n", g_fail);

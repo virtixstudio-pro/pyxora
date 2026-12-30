@@ -16,6 +16,7 @@ int pyxora_main();
 static JNIEnv* g_env; static jobject g_obj;
 static jmethodID g_setup, g_frame, g_setVol, g_readFile, g_writeFile, g_playSound, g_exportFile, g_openImport;
 static jmethodID g_configureDisplay, g_setAudioRoute;
+static jmethodID g_gpuBegin, g_gpuEnd, g_gpuEpoch;
 static std::string g_dataDir;
 static jobject g_frameRef;
 static void* g_framePtr;
@@ -159,6 +160,17 @@ class AndroidPlatform : public Platform {
     if (!g_env || !g_obj || !g_setAudioRoute) return;
     g_env->CallVoidMethod(g_obj, g_setAudioRoute, (jint)route);
   }
+  int gpuBegin() override {
+    if (!g_env || !g_obj || !g_gpuBegin) return 0;
+    return int(g_env->CallIntMethod(g_obj, g_gpuBegin));
+  }
+  void gpuEnd() override {
+    if (g_env && g_obj && g_gpuEnd) g_env->CallVoidMethod(g_obj, g_gpuEnd);
+  }
+  unsigned gpuEpoch() const override {
+    if (!g_env || !g_obj || !g_gpuEpoch) return 0u;
+    return unsigned(g_env->CallIntMethod(g_obj, g_gpuEpoch));
+  }
   void playAudio(const Sound& s, float volume) override {
     if (!g_env || !g_obj || !g_playSound || s.pcm.empty()) return;
     jsize n = jsize(s.pcm.size() * 2);
@@ -209,6 +221,15 @@ JNIEXPORT void JNICALL GPX_JNI_FN(nativeRun)(JNIEnv* e, jobject o) {
   g_configureDisplay = e->GetMethodID(k, "configureDisplay", "(IZ)V");
   g_setAudioRoute = e->GetMethodID(k, "setAudioRoute", "(I)V");
   g_openImport = e->GetMethodID(k, "openImport", "()V");
+  // Methodes GPU optionnelles : les autres activites n'en ont pas besoin.
+  auto optMethod = [&](const char* name, const char* sig) -> jmethodID {
+    jmethodID m = e->GetMethodID(k, name, sig);
+    if (!m) e->ExceptionClear();
+    return m;
+  };
+  g_gpuBegin = optMethod("gpuBegin", "()I");
+  g_gpuEnd = optMethod("gpuEnd", "()V");
+  g_gpuEpoch = optMethod("gpuEpoch", "()I");
   jmethodID getVol = e->GetMethodID(k, "getVolCursor", "()Z");
   if (getVol) g_volInit = e->CallBooleanMethod(o, getVol) ? 1 : 0;
   jmethodID getDir = e->GetMethodID(k, "getFilesDirPath", "()Ljava/lang/String;");

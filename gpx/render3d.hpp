@@ -37,6 +37,78 @@ inline uint32_t rgba(int r, int g, int b, int a = 255) {
   auto cl = [](int v) { return uint32_t(std::clamp(v, 0, 255)); };
   return (cl(a) << 24) | (cl(r) << 16) | (cl(g) << 8) | cl(b);
 }
+inline float srgbToLinear(float c) {
+  return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+inline float linearToSrgb(float c) {
+  c = std::max(0.f, c);
+  return c <= 0.0031308f ? c * 12.92f : 1.055f * std::pow(c, 1.f / 2.4f) - 0.055f;
+}
+// Tone mapping ACES (approximation de Narkowicz) : hautes lumieres douces.
+inline float acesTone(float x) {
+  const float a = 2.51f, b = 0.03f, c = 2.43f, d = 0.59f, e = 0.14f;
+  return std::clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.f, 1.f);
+}
+// Racine inverse rapide (iteration de Newton) pour eviter les sqrt par pixel.
+inline float fastInvSqrt(float x) {
+  if (x <= 1e-12f) return 0.f;
+  uint32_t i;
+  std::memcpy(&i, &x, sizeof i);
+  i = 0x5f3759dfu - (i >> 1);
+  float y;
+  std::memcpy(&y, &i, sizeof y);
+  y = y * (1.5f - 0.5f * x * y * y);
+  y = y * (1.5f - 0.5f * x * y * y);
+  return y;
+}
+inline Vec3 fastNormalize(Vec3 a) {
+  float inv = fastInvSqrt(dot(a, a));
+  return inv > 0.f ? a * inv : Vec3{0, 1, 0};
+}
+inline float fastReciprocal(float x) {
+  if (x <= 1e-12f) return 0.f;
+  uint32_t i;
+  std::memcpy(&i, &x, sizeof i);
+  i = 0x7EF311C3u - i;
+  float y;
+  std::memcpy(&y, &i, sizeof y);
+  y = y * (2.f - x * y);
+  return y;
+}
+// Tables globales construites une fois : aucun cout par pixel.
+inline const std::array<float, 1024> kExpNeg = [] {
+  std::array<float, 1024> t{};
+  for (int i = 0; i < 1024; ++i) t[size_t(i)] = std::exp(-(float(i) * (12.f / 1023.f)));
+  return t;
+}();
+inline float fastExpNeg(float x) {
+  if (x <= 0.f) return 1.f;
+  if (x >= 12.f) return 0.f;
+  return kExpNeg[size_t(x * (1023.f / 12.f) + 0.5f)];
+}
+inline float pow5(float x) {
+  float x2 = x * x;
+  return x2 * x2 * x;
+}
+// Tables sRGB : evite les pow couteux dans la boucle de rasteurisation.
+inline const std::array<float, 256> kSrgbDecode = [] {
+  std::array<float, 256> t{};
+  for (int i = 0; i < 256; ++i) t[size_t(i)] = srgbToLinear(float(i) / 255.f);
+  return t;
+}();
+inline const std::array<uint8_t, 4096> kSrgbEncode = [] {
+  std::array<uint8_t, 4096> t{};
+  for (int i = 0; i < 4096; ++i) {
+    float c = linearToSrgb(float(i) / 4095.f);
+    t[size_t(i)] = uint8_t(std::clamp(c * 255.f + 0.5f, 0.f, 255.f));
+  }
+  return t;
+}();
+inline uint32_t linearToSrgb8(float c) {
+  if (c <= 0.f) return 0;
+  if (c >= 1.f) return 255;
+  return kSrgbEncode[size_t(c * 4095.f + 0.5f)];
+}
 
 // Matrice 4x4 en colonnes (comme OpenGL) ; transformation clip = M * vec.
 struct Mat4 {
@@ -147,6 +219,7 @@ inline Vec3 transformDir(const Mat4& m, Vec3 v) {
 
 struct Image {
   int w = 0, h = 0;
+  uint32_t revision = 0;  // incremente quand le contenu change (cache GPU)
   std::vector<uint32_t> px;
 
   bool valid() const { return w > 0 && h > 0 && px.size() == size_t(w) * h; }
@@ -164,12 +237,32 @@ struct Image {
     int y = int(fv * h) % h;
     return px[size_t(y) * w + x];
   }
+  // Filtrage bilineaire avec repetition : transitions douces pour les textures.
+  uint32_t sampleBilinear(float u, float v) const {
+    if (!valid()) return 0xFFFFFFFFu;
+    float fu = u - std::floor(u);
+    float fv = v - std::floor(v);
+    float fx = fu * w - 0.5f, fy = fv * h - 0.5f;
+    int x0 = int(std::floor(fx)), y0 = int(std::floor(fy));
+    float tx = fx - float(x0), ty = fy - float(y0);
+    auto wrap = [&](int x, int y) { return px[size_t(((y % h) + h) % h) * w + size_t(((x % w) + w) % w)]; };
+    auto chan = [](uint32_t c, int sh) { return float((c >> sh) & 255); };
+    uint32_t c00 = wrap(x0, y0), c10 = wrap(x0 + 1, y0);
+    uint32_t c01 = wrap(x0, y0 + 1), c11 = wrap(x0 + 1, y0 + 1);
+    auto mixCh = [&](int sh) {
+      float a = chan(c00, sh) + (chan(c10, sh) - chan(c00, sh)) * tx;
+      float b = chan(c01, sh) + (chan(c11, sh) - chan(c01, sh)) * tx;
+      return uint32_t(std::clamp(a + (b - a) * ty, 0.f, 255.f) + 0.5f);
+    };
+    return 0xFF000000u | (mixCh(16) << 16) | (mixCh(8) << 8) | mixCh(0);
+  }
 };
 
 struct Vertex {
   Vec3 pos;
   Vec3 normal{0, 1, 0};
   float u = 0, v = 0;
+  Vec3 tangent{1, 0, 0};
 };
 
 struct Aabb {
@@ -220,12 +313,14 @@ inline Mesh makeCube(float size = 1.f) {
   };
   for (const Face& f : faces) {
     uint32_t base = uint32_t(m.vertices.size());
+    Vec3 tangent = normalize(f.p[1] - f.p[0]);
     for (int i = 0; i < 4; ++i) {
       Vertex v;
       v.pos = f.p[i];
       v.normal = f.n;
       v.u = (i == 1 || i == 2) ? 1.f : 0.f;
       v.v = (i >= 2) ? 1.f : 0.f;
+      v.tangent = tangent;
       m.vertices.push_back(v);
     }
     m.indices.push_back(base);
@@ -249,6 +344,7 @@ inline Mesh makePlane(float w, float d, int seg = 1) {
       v.normal = {0, 1, 0};
       v.u = float(x) / seg;
       v.v = float(z) / seg;
+      v.tangent = {1, 0, 0};
       m.vertices.push_back(v);
     }
   int row = seg + 1;
@@ -264,10 +360,25 @@ inline Mesh makePlane(float w, float d, int seg = 1) {
 struct Material {
   uint32_t color = 0xFFFFFFFFu;
   const Image* texture = nullptr;
-  float specular = 0.15f;
+  const Image* normalMap = nullptr;     // tangentes : R = +X, G = +Y, B = +Z
+  const Image* roughnessMap = nullptr;  // canal rouge : multiplicateur de rugosite
+  float specular = 0.15f;               // compatibilite anciens materiaux
   float shininess = 24.f;
+  float roughness = 0.62f;              // 0 miroir, 1 tres mat
+  float metallic = 0.f;                 // 0 dielectrique, 1 metal
+  float normalStrength = 1.f;
   float emissive = 0.f;
+  float uvScaleU = 1.f, uvScaleV = 1.f;
+  float reflectivity = 0.f;             // intensite du reflet d'environnement
+  bool filtered = false;                // filtrage bilineaire des textures
   bool unlit = false;
+};
+
+struct PointLight {
+  Vec3 position{0, 2, 0};
+  Vec3 color{1, 1, 1};
+  float intensity = 4.f;
+  float radius = 8.f;
 };
 
 struct DrawItem {
@@ -276,6 +387,7 @@ struct DrawItem {
   Material material;
   bool castShadow = true;
   bool receiveShadow = true;
+  bool dynamic = false;  // maillage mis a jour chaque frame (cache GPU)
   int layer = 0;
 };
 
@@ -355,6 +467,7 @@ struct ClipVertex {
   Vec4 clip;
   Vec3 world;
   Vec3 normal;
+  Vec3 tangent{1, 0, 0};
   float u = 0, v = 0;
 };
 
@@ -364,6 +477,7 @@ inline ClipVertex lerpClip(const ClipVertex& a, const ClipVertex& b, float t) {
             a.clip.z + (b.clip.z - a.clip.z) * t, a.clip.w + (b.clip.w - a.clip.w) * t};
   r.world = a.world + (b.world - a.world) * t;
   r.normal = a.normal + (b.normal - a.normal) * t;
+  r.tangent = a.tangent + (b.tangent - a.tangent) * t;
   r.u = a.u + (b.u - a.u) * t;
   r.v = a.v + (b.v - a.v) * t;
   return r;
@@ -401,6 +515,21 @@ struct Renderer {
   bool shadowsEnabled = false;
   int drawCalls = 0, trianglesDrawn = 0, trianglesCulled = 0;
   bool statsEnabled = true;
+  // Rendu physique : lumiere en espace lineaire, tone mapping, brouillard, post.
+  bool linearPipeline = false;
+  float exposure = 1.f;
+  float fogDensity = 0.f;
+  float fogStart = 8.f;
+  uint32_t fogColor = 0xFF0B1020u;
+  bool fxaa = false;
+  bool bloom = false;
+  float bloomStrength = 0.35f;
+  std::vector<PointLight> pointLights;
+  Vec3 cameraPos{0, 0, 0};
+  // Tampons reutilises pour le post-traitement (aucune allocation par frame).
+  std::vector<uint32_t> postColor_;
+  std::vector<uint32_t> bloomA_;
+  std::vector<uint32_t> bloomB_;
 
   Renderer() = default;
   Renderer(int width, int height) { resize(width, height); }
@@ -418,17 +547,34 @@ struct Renderer {
     drawCalls = trianglesDrawn = trianglesCulled = 0;
   }
 
+  // Fond degrade vertical (ciel / horizon) sans cout par pixel de geometrie.
+  void clearGradient(uint32_t top, uint32_t bottom) {
+    depth.assign(size_t(w) * h, 1.f);
+    drawCalls = trianglesDrawn = trianglesCulled = 0;
+    auto ch = [](uint32_t c, int sh) { return float((c >> sh) & 255); };
+    for (int y = 0; y < h; ++y) {
+      float t = h > 1 ? float(y) / float(h - 1) : 0.f;
+      uint32_t r = uint32_t(ch(top, 16) + (ch(bottom, 16) - ch(top, 16)) * t);
+      uint32_t g = uint32_t(ch(top, 8) + (ch(bottom, 8) - ch(top, 8)) * t);
+      uint32_t b = uint32_t(ch(top, 0) + (ch(bottom, 0) - ch(top, 0)) * t);
+      uint32_t c = 0xFF000000u | (r << 16) | (g << 8) | b;
+      std::fill(color.begin() + size_t(y) * w, color.begin() + size_t(y + 1) * w, c);
+    }
+  }
+
   static float depth01(float ndcZ) { return std::clamp(ndcZ * 0.5f + 0.5f, 0.f, 1.f); }
 
   struct Frag {
     float sx, sy, iz;  // ecran et 1/w
     float zNdc, izZ;
     float u, v;
-    Vec3 world, normal;
+    Vec3 world, normal, tangent;
   };
 
-  // Rastérise un triangle deja en espace clip (attributs perspective corrects).
-  template <typename PixelFn>
+  // Rasterise un triangle en espace clip : barycentriques et attributs
+  // incrementaux, une seule reciproque par pixel. Lit=false evite toute
+  // interpolation geometrique pour les surfaces non eclairees et les ombres.
+  template <bool Lit, typename PixelFn>
   void raster(const ClipVertex& a, const ClipVertex& b, const ClipVertex& c, bool depthOnly,
               PixelFn&& shade) {
     if (a.clip.w <= 1e-6f || b.clip.w <= 1e-6f || c.clip.w <= 1e-6f) return;
@@ -442,48 +588,124 @@ struct Renderer {
     }
     float area = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
     if (std::fabs(area) < 1e-6f) return;
-    float ia = 1.f / area;
+    if (area < 0.f) {
+      std::swap(p[1], p[2]);
+      std::swap(x[1], x[2]);
+      std::swap(y[1], y[2]);
+      std::swap(iz[1], iz[2]);
+      area = -area;
+    }
+    const float ia = 1.f / area;
+    const float dw0dx = (y[1] - y[2]) * ia, dw0dy = (x[2] - x[1]) * ia;
+    const float dw1dx = (y[2] - y[0]) * ia, dw1dy = (x[0] - x[2]) * ia;
     int x0 = std::max(0, int(std::floor(std::min({x[0], x[1], x[2]}))));
     int x1 = std::min(w - 1, int(std::ceil(std::max({x[0], x[1], x[2]}))));
     int y0 = std::max(0, int(std::floor(std::min({y[0], y[1], y[2]}))));
     int y1 = std::min(h - 1, int(std::ceil(std::max({y[0], y[1], y[2]}))));
+    if (x0 > x1 || y0 > y1) return;
+    float rowW0 = ((x[1] - (x0 + 0.5f)) * (y[2] - (y0 + 0.5f)) -
+                   (x[2] - (x0 + 0.5f)) * (y[1] - (y0 + 0.5f))) * ia;
+    float rowW1 = ((x[2] - (x0 + 0.5f)) * (y[0] - (y0 + 0.5f)) -
+                   (x[0] - (x0 + 0.5f)) * (y[2] - (y0 + 0.5f))) * ia;
+    const float z0 = p[0]->clip.z * iz[0], z1 = p[1]->clip.z * iz[1],
+                z2 = p[2]->clip.z * iz[2];
+    const float dz0 = z0 - z2, dz1 = z1 - z2;
+    const float dznx = dw0dx * dz0 + dw1dx * dz1;
+    const float di0 = iz[0] - iz[2], di1 = iz[1] - iz[2];
+    const float diwx = dw0dx * di0 + dw1dx * di1;
+
+    // Pour les surfaces eclairees : numerateurs d'attributs multiplies par 1/w.
+    float du0 = 0, du1 = 0, dv0 = 0, dv1 = 0;
+    float dwX0 = 0, dwX1 = 0, dwY0 = 0, dwY1 = 0, dwZ0 = 0, dwZ1 = 0;
+    float dnX0 = 0, dnX1 = 0, dnY0 = 0, dnY1 = 0, dnZ0 = 0, dnZ1 = 0;
+    float dtX0 = 0, dtX1 = 0, dtY0 = 0, dtY1 = 0, dtZ0 = 0, dtZ1 = 0;
+    du0 = p[0]->u * iz[0] - p[2]->u * iz[2];
+    du1 = p[1]->u * iz[1] - p[2]->u * iz[2];
+    dv0 = p[0]->v * iz[0] - p[2]->v * iz[2];
+    dv1 = p[1]->v * iz[1] - p[2]->v * iz[2];
+    if constexpr (Lit) {
+      dwX0 = p[0]->world.x * iz[0] - p[2]->world.x * iz[2];
+      dwX1 = p[1]->world.x * iz[1] - p[2]->world.x * iz[2];
+      dwY0 = p[0]->world.y * iz[0] - p[2]->world.y * iz[2];
+      dwY1 = p[1]->world.y * iz[1] - p[2]->world.y * iz[2];
+      dwZ0 = p[0]->world.z * iz[0] - p[2]->world.z * iz[2];
+      dwZ1 = p[1]->world.z * iz[1] - p[2]->world.z * iz[2];
+      dnX0 = p[0]->normal.x * iz[0] - p[2]->normal.x * iz[2];
+      dnX1 = p[1]->normal.x * iz[1] - p[2]->normal.x * iz[2];
+      dnY0 = p[0]->normal.y * iz[0] - p[2]->normal.y * iz[2];
+      dnY1 = p[1]->normal.y * iz[1] - p[2]->normal.y * iz[2];
+      dnZ0 = p[0]->normal.z * iz[0] - p[2]->normal.z * iz[2];
+      dnZ1 = p[1]->normal.z * iz[1] - p[2]->normal.z * iz[2];
+      dtX0 = p[0]->tangent.x * iz[0] - p[2]->tangent.x * iz[2];
+      dtX1 = p[1]->tangent.x * iz[1] - p[2]->tangent.x * iz[2];
+      dtY0 = p[0]->tangent.y * iz[0] - p[2]->tangent.y * iz[2];
+      dtY1 = p[1]->tangent.y * iz[1] - p[2]->tangent.y * iz[2];
+      dtZ0 = p[0]->tangent.z * iz[0] - p[2]->tangent.z * iz[2];
+      dtZ1 = p[1]->tangent.z * iz[1] - p[2]->tangent.z * iz[2];
+    }
     for (int py = y0; py <= y1; ++py) {
-      float fy = py + 0.5f;
-      for (int px = x0; px <= x1; ++px) {
-        float fx = px + 0.5f;
-        float w0 = ((x[1] - fx) * (y[2] - fy) - (x[2] - fx) * (y[1] - fy)) * ia;
-        float w1 = ((x[2] - fx) * (y[0] - fy) - (x[0] - fx) * (y[2] - fy)) * ia;
-        float w2 = 1.f - w0 - w1;
-        const float eps = -1e-5f;
-        if (w0 < eps || w1 < eps || w2 < eps) continue;
-        float iw = w0 * iz[0] + w1 * iz[1] + w2 * iz[2];
-        if (iw <= 0.f) continue;
-        auto lerp = [&](float a0, float a1, float a2) {
-          return (w0 * a0 * iz[0] + w1 * a1 * iz[1] + w2 * a2 * iz[2]) / iw;
-        };
-        float zn = w0 * (p[0]->clip.z * iz[0]) + w1 * (p[1]->clip.z * iz[1]) +
-                   w2 * (p[2]->clip.z * iz[2]);
-        float d = depth01(zn);
-        size_t k = size_t(py) * w + px;
-        if (d < 0.f || d > 1.f || d >= depth[k]) continue;
-        if (depthOnly) {
-          depth[k] = d;
-          continue;
-        }
-        Frag f;
-        f.sx = fx; f.sy = fy; f.iz = iw; f.zNdc = zn; f.izZ = zn;
-        f.u = lerp(p[0]->u, p[1]->u, p[2]->u);
-        f.v = lerp(p[0]->v, p[1]->v, p[2]->v);
-        f.world = {lerp(p[0]->world.x, p[1]->world.x, p[2]->world.x),
-                   lerp(p[0]->world.y, p[1]->world.y, p[2]->world.y),
-                   lerp(p[0]->world.z, p[1]->world.z, p[2]->world.z)};
-        f.normal = normalize({lerp(p[0]->normal.x, p[1]->normal.x, p[2]->normal.x),
-                              lerp(p[0]->normal.y, p[1]->normal.y, p[2]->normal.y),
-                              lerp(p[0]->normal.z, p[1]->normal.z, p[2]->normal.z)});
-        uint32_t col = shade(f);
-        depth[k] = d;
-        color[k] = col;
+      float w0 = rowW0, w1 = rowW1;
+      float iw = iz[2] + w0 * di0 + w1 * di1;
+      float zn = z2 + w0 * dz0 + w1 * dz1;
+      const float u2r = p[2]->u * iz[2], v2r = p[2]->v * iz[2];
+      float nu = u2r + w0 * du0 + w1 * du1;
+      float nv = v2r + w0 * dv0 + w1 * dv1;
+      float nwx = 0, nwy = 0, nwz = 0, nnx = 0, nny = 0, nnz = 0, ntx = 0, nty = 0, ntz = 0;
+      if constexpr (Lit) {
+        nwx = p[2]->world.x * iz[2] + w0 * dwX0 + w1 * dwX1;
+        nwy = p[2]->world.y * iz[2] + w0 * dwY0 + w1 * dwY1;
+        nwz = p[2]->world.z * iz[2] + w0 * dwZ0 + w1 * dwZ1;
+        nnx = p[2]->normal.x * iz[2] + w0 * dnX0 + w1 * dnX1;
+        nny = p[2]->normal.y * iz[2] + w0 * dnY0 + w1 * dnY1;
+        nnz = p[2]->normal.z * iz[2] + w0 * dnZ0 + w1 * dnZ1;
+        ntx = p[2]->tangent.x * iz[2] + w0 * dtX0 + w1 * dtX1;
+        nty = p[2]->tangent.y * iz[2] + w0 * dtY0 + w1 * dtY1;
+        ntz = p[2]->tangent.z * iz[2] + w0 * dtZ0 + w1 * dtZ1;
       }
+      const size_t row = size_t(py) * w;
+      for (int px = x0; px <= x1; ++px) {
+        float w2 = 1.f - w0 - w1;
+        if (w0 >= -1e-5f && w1 >= -1e-5f && w2 >= -1e-5f) {
+          size_t k = row + size_t(px);
+          float d = std::clamp(zn * 0.5f + 0.5f, 0.f, 1.f);
+          if (d < depth[k]) {
+            if (depthOnly) {
+              depth[k] = d;
+            } else {
+              float invIw = fastReciprocal(iw);
+              Frag f;
+              f.iz = iw;
+              f.zNdc = zn;
+              f.izZ = zn;
+              f.u = nu * invIw;
+              f.v = nv * invIw;
+              if constexpr (Lit) {
+                f.world = {nwx * invIw, nwy * invIw, nwz * invIw};
+                f.normal = {nnx * invIw, nny * invIw, nnz * invIw};
+                f.tangent = {ntx * invIw, nty * invIw, ntz * invIw};
+              }
+              depth[k] = d;
+              color[k] = shade(f);
+            }
+          }
+        }
+        w0 += dw0dx; w1 += dw1dx;
+        iw += diwx; zn += dznx;
+        nu += dw0dx * du0 + dw1dx * du1;
+        nv += dw0dx * dv0 + dw1dx * dv1;
+        if constexpr (Lit) {
+          nwx += dw0dx * dwX0 + dw1dx * dwX1;
+          nwy += dw0dx * dwY0 + dw1dx * dwY1;
+          nwz += dw0dx * dwZ0 + dw1dx * dwZ1;
+          nnx += dw0dx * dnX0 + dw1dx * dnX1;
+          nny += dw0dx * dnY0 + dw1dx * dnY1;
+          nnz += dw0dx * dnZ0 + dw1dx * dnZ1;
+          ntx += dw0dx * dtX0 + dw1dx * dtX1;
+          nty += dw0dx * dtY0 + dw1dx * dtY1;
+          ntz += dw0dx * dtZ0 + dw1dx * dtZ1;
+        }
+      }
+      rowW0 += dw0dy; rowW1 += dw1dy;
     }
   }
 
@@ -563,10 +785,25 @@ struct Renderer {
       cv.world = {wp.x / wp.w, wp.y / wp.w, wp.z / wp.w};
       cv.clip = transform(vp, cv.world);
       cv.normal = normalize(transformDir(model, v.normal));
+      cv.tangent = normalize(transformDir(model, v.tangent));
       cv.u = v.u;
       cv.v = v.v;
       return cv;
     };
+    const bool hasTex = mat.texture && mat.texture->valid();
+    const bool hasNormalMap = mat.normalMap && mat.normalMap->valid();
+    const bool hasRoughMap = mat.roughnessMap && mat.roughnessMap->valid();
+    const bool hasPoints = !pointLights.empty();
+    const bool hasDir = lightIntensity > 0.f &&
+                        (lightColor.x > 0.f || lightColor.y > 0.f || lightColor.z > 0.f);
+    const float matRough = std::clamp(mat.roughness, 0.04f, 1.f);
+    const float matMetal = std::clamp(mat.metallic, 0.f, 1.f);
+    const float matReflect = std::clamp(mat.reflectivity, 0.f, 1.f);
+    const float matEmissive = std::max(0.f, mat.emissive);
+    const float matNormalStrength = mat.normalStrength;
+    const bool matFiltered = mat.filtered;
+    const bool matUnlit = mat.unlit;
+    const float uvU = mat.uvScaleU, uvV = mat.uvScaleV;
     for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
       uint32_t ia = mesh.indices[i], ib = mesh.indices[i + 1], ic = mesh.indices[i + 2];
       if (ia >= mesh.vertices.size() || ib >= mesh.vertices.size() || ic >= mesh.vertices.size())
@@ -585,40 +822,290 @@ struct Renderer {
           continue;
         }
         auto shade = [&](const Frag& f) -> uint32_t {
-          uint32_t base = mat.texture && mat.texture->valid() ? mat.texture->sample(f.u, f.v) : mat.color;
-          float r = float((base >> 16) & 255), g = float((base >> 8) & 255), b = float(base & 255);
-          if (!mat.unlit) {
-            Vec3 n = f.normal;
-            float ndl = std::max(0.f, dot(n, -lightDir));
-            float shadow = receiveShadow ? sampleShadow(f.world, 0.0025f) : 1.f;
-            float diff = (ambient + lightIntensity * ndl * (0.25f + 0.75f * shadow));
-            // Reflet speculaire simple (camera a l'origine supposee pour le test).
-            Vec3 lightHalf = normalize(-lightDir + normalize(Vec3{0, 0, 1}));
-            float spec = mat.specular * std::pow(std::max(0.f, dot(n, lightHalf)), mat.shininess) * shadow;
-            float lr = lightColor.x, lg = lightColor.y, lb = lightColor.z;
-            float er = 1.f + mat.emissive;
-            r *= diff * lr * er;
-            g *= diff * lg * er;
-            b *= diff * lb * er;
-            float sp = spec * 255.f;
-            r += sp * lr; g += sp * lg; b += sp * lb;
+          float uu = f.u * uvU, vv = f.v * uvV;
+          uint32_t texel = hasTex ? (matFiltered ? mat.texture->sampleBilinear(uu, vv)
+                                                 : mat.texture->sample(uu, vv))
+                                  : 0xFFFFFFFFu;
+          uint32_t tint = mat.color;
+          if (matUnlit) {
+            if (!hasTex) return tint;
+            uint32_t ur = uint32_t(((texel >> 16) & 255u) * ((tint >> 16) & 255u) / 255u);
+            uint32_t ug = uint32_t(((texel >> 8) & 255u) * ((tint >> 8) & 255u) / 255u);
+            uint32_t ub = uint32_t((texel & 255u) * (tint & 255u) / 255u);
+            return 0xFF000000u | (ur << 16) | (ug << 8) | ub;
           }
-          auto cl = [](float v) { return uint32_t(std::clamp(v, 0.f, 255.f)); };
-          return 0xFF000000u | (cl(r) << 16) | (cl(g) << 8) | cl(b);
+          float r = float((texel >> 16) & 255) * (1.f / 255.f) *
+                    (float((tint >> 16) & 255) * (1.f / 255.f));
+          float g = float((texel >> 8) & 255) * (1.f / 255.f) *
+                    (float((tint >> 8) & 255) * (1.f / 255.f));
+          float b = float(texel & 255) * (1.f / 255.f) *
+                    (float(tint & 255) * (1.f / 255.f));
+          if (linearPipeline) {
+            r = kSrgbDecode[size_t((texel >> 16) & 255)] *
+                kSrgbDecode[size_t((tint >> 16) & 255)];
+            g = kSrgbDecode[size_t((texel >> 8) & 255)] *
+                kSrgbDecode[size_t((tint >> 8) & 255)];
+            b = kSrgbDecode[size_t(texel & 255)] * kSrgbDecode[size_t(tint & 255)];
+          }
+          Vec3 N = fastNormalize(f.normal);
+          if (hasNormalMap) {
+            uint32_t nm = mat.normalMap->sampleBilinear(uu, vv);
+            float nx = float((nm >> 16) & 255) * (2.f / 255.f) - 1.f;
+            float ny = float((nm >> 8) & 255) * (2.f / 255.f) - 1.f;
+            float nz = float(nm & 255) * (2.f / 255.f) - 1.f;
+            Vec3 T = f.tangent - N * dot(N, f.tangent);
+            if (dot(T, T) < 1e-8f) T = Vec3{1, 0, 0};
+            T = fastNormalize(T);
+            Vec3 B = cross(N, T);
+            N = fastNormalize(T * (nx * matNormalStrength) + B * (ny * matNormalStrength) +
+                              N * nz);
+          }
+          float rough = matRough;
+          if (hasRoughMap)
+            rough = std::clamp(rough * (float((mat.roughnessMap->sampleBilinear(uu, vv) >> 16) &
+                                             255) * (1.f / 255.f)), 0.04f, 1.f);
+          float metal = matMetal;
+          Vec3 toCam = cameraPos - f.world;
+          Vec3 V = fastNormalize(toCam);
+          float NdotV = std::max(0.001f, dot(N, V));
+          float invMetal = 1.f - metal;
+          Vec3 F0{0.04f + (r - 0.04f) * metal, 0.04f + (g - 0.04f) * metal,
+                  0.04f + (b - 0.04f) * metal};
+          float alpha = rough * rough;
+          float a2 = alpha * alpha;
+          float k = (rough + 1.f) * (rough + 1.f) * 0.125f;
+          float oneMinusK = 1.f - k;
+          float gvDen = NdotV * oneMinusK + k;
+          Vec3 Lo{0, 0, 0};
+          auto addLight = [&](Vec3 L, Vec3 radiance, float shadow) {
+            float NdotL = dot(N, L);
+            if (NdotL <= 0.f) return;
+            Vec3 vl = V + L;
+            float invVL = fastInvSqrt(dot(vl, vl));
+            if (invVL <= 0.f) return;
+            float NdotH = std::max(0.f, dot(N, vl) * invVL);
+            float VdotH = std::max(0.f, (NdotV + dot(V, L)) * invVL);
+            float nh2 = NdotH * NdotH;
+            float den = nh2 * (a2 - 1.f) + 1.f;
+            // Forme combinee de Cook-Torrance : une seule reciproque.
+            float specDen = 12.5663706f * den * den * (NdotL * oneMinusK + k) * gvDen + 1e-10f;
+            float specScale = a2 * fastReciprocal(specDen);
+            float f5 = pow5(1.f - VdotH);
+            float Fr = F0.x + (1.f - F0.x) * f5;
+            float Fg = F0.y + (1.f - F0.y) * f5;
+            float Fb = F0.z + (1.f - F0.z) * f5;
+            float diff = NdotL * shadow;
+            // Diffuse Lambert (1/pi) et speculaire Cook-Torrance deja normalisee.
+            const float kInvPi = 0.318309886f;
+            Lo.x += ((1.f - Fr) * invMetal * r * kInvPi + specScale * Fr) * radiance.x * diff;
+            Lo.y += ((1.f - Fg) * invMetal * g * kInvPi + specScale * Fg) * radiance.y * diff;
+            Lo.z += ((1.f - Fb) * invMetal * b * kInvPi + specScale * Fb) * radiance.z * diff;
+          };
+          if (hasDir) {
+            float shadowDir = receiveShadow ? sampleShadow(f.world, 0.0022f) : 1.f;
+            addLight(-lightDir, lightColor * (lightIntensity * 3.14159265f), shadowDir);
+          }
+          if (hasPoints) {
+            for (size_t li = 0; li < pointLights.size() && li < 8; ++li) {
+              const PointLight& pl = pointLights[li];
+              Vec3 toL = pl.position - f.world;
+              float d2 = dot(toL, toL);
+              if (d2 >= pl.radius * pl.radius || d2 < 1e-8f) continue;
+              float invD = fastInvSqrt(d2);
+              float dist = d2 * invD;
+              float att = 1.f - dist / pl.radius;
+              att = att * att * fastReciprocal(1.f + d2 * 0.12f);
+              addLight(toL * invD, pl.color * (pl.intensity * 3.14159265f * att), 1.f);
+            }
+          }
+          // Ambiante hemispherique.
+          float hemi = N.y * 0.5f + 0.5f;
+          float ambI = ambient * (linearPipeline ? 1.4f : 1.f) * (1.f - metal * 0.7f);
+          Lo.x += r * (0.10f + 0.26f * hemi) * ambI;
+          Lo.y += g * (0.09f + 0.37f * hemi) * ambI;
+          Lo.z += b * (0.08f + 0.60f * hemi) * ambI;
+          if (matReflect > 0.f) {
+            Vec3 R = N * (2.f * NdotV) - V;
+            float up = std::clamp(R.y * 0.5f + 0.5f, 0.f, 1.f);
+            float fres = pow5(1.f - NdotV);
+            float env = (matReflect + (1.f - matReflect) * fres) * (1.f - rough * 0.75f);
+            Lo.x += (0.35f + 0.35f * up) * env * (F0.x * 0.75f + 0.25f * r * invMetal);
+            Lo.y += (0.45f + 0.35f * up) * env * (F0.y * 0.75f + 0.25f * g * invMetal);
+            Lo.z += (0.72f + 0.20f * up) * env * (F0.z * 0.75f + 0.25f * b * invMetal);
+          }
+          Lo.x += r * matEmissive * 2.2f;
+          Lo.y += g * matEmissive * 2.2f;
+          Lo.z += b * matEmissive * 2.2f;
+          if (linearPipeline && fogDensity > 0.f) {
+            float dw = dot(toCam, toCam);
+            float fd = std::max(0.f, dw * fastInvSqrt(dw) - fogStart) * fogDensity;
+            float fog = 1.f - fastExpNeg(fd * fd);
+            Lo.x += (kSrgbDecode[size_t((fogColor >> 16) & 255)] - Lo.x) * fog;
+            Lo.y += (kSrgbDecode[size_t((fogColor >> 8) & 255)] - Lo.y) * fog;
+            Lo.z += (kSrgbDecode[size_t(fogColor & 255)] - Lo.z) * fog;
+          }
+          if (linearPipeline) {
+            float r2 = acesTone(Lo.x * exposure);
+            float g2 = acesTone(Lo.y * exposure);
+            float b2 = acesTone(Lo.z * exposure);
+            return 0xFF000000u | (linearToSrgb8(r2) << 16) | (linearToSrgb8(g2) << 8) |
+                   linearToSrgb8(b2);
+          }
+          auto cl = [](float v) { return uint32_t(std::clamp(v, 0.f, 1.f) * 255.f + 0.5f); };
+          return 0xFF000000u | (cl(Lo.x) << 16) | (cl(Lo.y) << 8) | cl(Lo.z);
         };
-        raster(a, b, c, false, shade);
+        if (depthOnly)
+          raster<false>(a, b, c, true, shade);
+        else if (mat.unlit)
+          raster<false>(a, b, c, false, shade);
+        else
+          raster<true>(a, b, c, false, shade);
       }
     }
   }
 
+  static float lumaOf(uint32_t c) {
+    return (0.2126f * float((c >> 16) & 255) + 0.7152f * float((c >> 8) & 255) +
+            0.0722f * float(c & 255)) / 255.f;
+  }
+
+  // Bloom : extraction des hautes lumieres, flou gaussien separable,
+  // puis composition additive douce dans l'image.
+  void applyBloom() {
+    if (w < 8 || h < 8) return;
+    const int bw = std::max(1, w / 4), bh = std::max(1, h / 4);
+    bloomA_.resize(size_t(bw) * bh);
+    bloomB_.resize(size_t(bw) * bh);
+    const float threshold = 0.62f, knee = 0.30f;
+    for (int by = 0; by < bh; ++by) {
+      for (int bx = 0; bx < bw; ++bx) {
+        int x0 = bx * w / bw, x1 = std::max(x0 + 1, (bx + 1) * w / bw);
+        int y0 = by * h / bh, y1 = std::max(y0 + 1, (by + 1) * h / bh);
+        float sr = 0, sg = 0, sb = 0;
+        int cnt = 0;
+        for (int y = y0; y < y1; ++y)
+          for (int x = x0; x < x1; ++x) {
+            uint32_t c = color[size_t(y) * w + x];
+            float pr = float((c >> 16) & 255), pg = float((c >> 8) & 255), pb = float(c & 255);
+            float lum = (0.2126f * pr + 0.7152f * pg + 0.0722f * pb) / 255.f;
+            float k = std::clamp((lum - threshold) / knee, 0.f, 1.f);
+            k = k * k * (3.f - 2.f * k);
+            sr += pr * k; sg += pg * k; sb += pb * k;
+            ++cnt;
+          }
+        float inv = cnt ? 1.f / float(cnt) : 0.f;
+        sr *= inv; sg *= inv; sb *= inv;
+        uint32_t r = uint32_t(std::min(255.f, sr));
+        uint32_t g = uint32_t(std::min(255.f, sg));
+        uint32_t b = uint32_t(std::min(255.f, sb));
+        bloomA_[size_t(by) * bw + bx] = 0xFF000000u | (r << 16) | (g << 8) | b;
+      }
+    }
+    // Flou horizontal puis vertical (noyau 1 4 6 4 1).
+    static const int offs[5] = {-2, -1, 0, 1, 2};
+    static const int wgt[5] = {1, 4, 6, 4, 1};
+    bloomB_.assign(size_t(bw) * bh, 0xFF000000u);
+    for (int y = 0; y < bh; ++y) {
+      for (int x = 0; x < bw; ++x) {
+        int r = 0, g = 0, b = 0;
+        for (int k = 0; k < 5; ++k) {
+          int sx = std::clamp(x + offs[k], 0, bw - 1);
+          uint32_t c = bloomA_[size_t(y) * bw + sx];
+          r += int((c >> 16) & 255) * wgt[k];
+          g += int((c >> 8) & 255) * wgt[k];
+          b += int(c & 255) * wgt[k];
+        }
+        bloomB_[size_t(y) * bw + x] = 0xFF000000u | (uint32_t(r / 16) << 16) |
+                                      (uint32_t(g / 16) << 8) | uint32_t(b / 16);
+      }
+    }
+    for (int y = 0; y < bh; ++y) {
+      for (int x = 0; x < bw; ++x) {
+        int r = 0, g = 0, b = 0;
+        for (int k = 0; k < 5; ++k) {
+          int sy = std::clamp(y + offs[k], 0, bh - 1);
+          uint32_t c = bloomB_[size_t(sy) * bw + x];
+          r += int((c >> 16) & 255) * wgt[k];
+          g += int((c >> 8) & 255) * wgt[k];
+          b += int(c & 255) * wgt[k];
+        }
+        bloomA_[size_t(y) * bw + x] = 0xFF000000u | (uint32_t(r / 16) << 16) |
+                                      (uint32_t(g / 16) << 8) | uint32_t(b / 16);
+      }
+    }
+    float strength = std::clamp(bloomStrength, 0.f, 2.f);
+    if (strength <= 0.f) return;
+    for (int y = 0; y < h; ++y) {
+      int by = std::min(bh - 1, y * bh / h);
+      for (int x = 0; x < w; ++x) {
+        int bx = std::min(bw - 1, x * bw / w);
+        uint32_t src = color[size_t(y) * w + x];
+        uint32_t bl = bloomA_[size_t(by) * bw + bx];
+        auto add = [&](int sh) {
+          float c = float((src >> sh) & 255);
+          float b = float((bl >> sh) & 255);
+          return uint32_t(std::clamp(c + b * strength, 0.f, 255.f));
+        };
+        color[size_t(y) * w + x] = 0xFF000000u | (add(16) << 16) | (add(8) << 8) | add(0);
+      }
+    }
+  }
+
+  // Antialiasing spatial adaptatif : lisse uniquement les zones de fort
+  // contraste le long du gradient dominant (approche FXAA simplifiee).
+  void applyFxaa() {
+    if (w < 3 || h < 3) return;
+    postColor_ = color;
+    for (int y = 1; y < h - 1; ++y) {
+      for (int x = 1; x < w - 1; ++x) {
+        size_t k = size_t(y) * w + x;
+        uint32_t c = postColor_[k];
+        uint32_t l = postColor_[k - 1], r = postColor_[k + 1];
+        uint32_t u = postColor_[k - w], d = postColor_[k + w];
+        float lc = lumaOf(c), ll = lumaOf(l), lr = lumaOf(r), lu = lumaOf(u), ld = lumaOf(d);
+        float hi = std::max({lc, ll, lr, lu, ld});
+        float lo = std::min({lc, ll, lr, lu, ld});
+        float contrast = hi - lo;
+        if (contrast < 0.09f) continue;
+        float dirH = std::fabs(ll + lr - 2.f * lc);
+        float dirV = std::fabs(lu + ld - 2.f * lc);
+        uint32_t blend;
+        if (dirH >= dirV) {
+          blend = (((l >> 24) + (r >> 24)) / 2 << 24) |
+                  (((((l >> 16) & 255) + ((r >> 16) & 255)) / 2) << 16) |
+                  (((((l >> 8) & 255) + ((r >> 8) & 255)) / 2) << 8) |
+                  (((l & 255) + (r & 255)) / 2);
+        } else {
+          blend = (((u >> 24) + (d >> 24)) / 2 << 24) |
+                  (((((u >> 16) & 255) + ((d >> 16) & 255)) / 2) << 16) |
+                  (((((u >> 8) & 255) + ((d >> 8) & 255)) / 2) << 8) |
+                  (((u & 255) + (d & 255)) / 2);
+        }
+        float amount = std::clamp(contrast * 1.7f, 0.f, 0.55f);
+        auto mixCh = [&](int sh) {
+          float a = float((c >> sh) & 255), b = float((blend >> sh) & 255);
+          return uint32_t(a + (b - a) * amount + 0.5f);
+        };
+        color[k] = 0xFF000000u | (mixCh(16) << 16) | (mixCh(8) << 8) | mixCh(0);
+      }
+    }
+  }
+
+  void postProcess() {
+    if (bloom) applyBloom();
+    if (fxaa) applyFxaa();
+  }
+
   // Passe principale : culling, ombres, tri par couche puis dessin.
-  void render(const std::vector<DrawItem>& items, const Camera& cam, const DirectionalLight& light) {
+  void render(const std::vector<DrawItem>& items, const Camera& cam, const DirectionalLight& light,
+              bool doPost = true) {
     if (int(color.size()) != w * h) resize(w, h);
     lightDir = normalize(light.direction);
     lightColor = light.color;
     lightIntensity = light.intensity;
     ambient = light.ambient;
     shadowsEnabled = light.shadows;
+    cameraPos = cam.position;
     drawCalls = trianglesDrawn = trianglesCulled = 0;
 
     // Tri stable par couche (les objets opaques restent tries).
@@ -660,6 +1147,7 @@ struct Renderer {
     for (const DrawItem* it : order)
       drawMesh(*it->mesh, it->model, it->material, cam.viewProj, &frustum, false,
                it->receiveShadow);
+    if (doPost) postProcess();
   }
 };
 
@@ -706,11 +1194,13 @@ struct SkinnedMesh {
     boneWeight[vertex][0] = weight;
     boneIndex[vertex][0] = bone;
   }
-  Mesh deform(const Skeleton& sk) const {
-    Mesh out = base;
-    if (sk.world.empty()) return out;
+  // Deforme dans un maillage deja alloue (aucune allocation par image).
+  void deformInto(const Skeleton& sk, Mesh& out) const {
+    out.vertices = base.vertices;
+    out.indices = base.indices;
+    if (sk.world.empty()) { out.bounds = base.bounds; return; }
     for (size_t i = 0; i < base.vertices.size(); ++i) {
-      Vec3 p{0, 0, 0}, n{0, 0, 0};
+      Vec3 p{0, 0, 0}, n{0, 0, 0}, tg{0, 0, 0};
       float total = 0.f;
       for (int k = 0; k < 4; ++k) {
         float wt = boneWeight[i][k];
@@ -719,14 +1209,20 @@ struct SkinnedMesh {
         const Mat4& bm = sk.world[size_t(bi)];
         p += transformPoint(bm, base.vertices[i].pos) * wt;
         n += transformDir(bm, base.vertices[i].normal) * wt;
+        tg += transformDir(bm, base.vertices[i].tangent) * wt;
         total += wt;
       }
       if (total > 1e-6f) {
         out.vertices[i].pos = p * (1.f / total);
         out.vertices[i].normal = normalize(n);
+        out.vertices[i].tangent = normalize(tg);
       }
     }
     out.computeBounds();
+  }
+  Mesh deform(const Skeleton& sk) const {
+    Mesh out;
+    deformInto(sk, out);
     return out;
   }
 };
