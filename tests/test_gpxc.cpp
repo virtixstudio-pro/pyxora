@@ -202,6 +202,90 @@ void testDiagnostics() {
   CHECK(hasPos);
 }
 
+void testMetadataAndAssets() {
+  Program p;
+  std::vector<Diagnostic> d;
+  CHECK(compileSource(kSample, "meta.gpx", p, d));
+  p.metadata = {{"title", "Aurore"}, {"version", "1.2"}, {"category", "action"}};
+  Asset cover;
+  cover.name = "cover";
+  cover.kind = AssetKind::Png;
+  cover.width = 16;
+  cover.height = 9;
+  cover.data = {'P', 'N', 'G', 0, 1, 2, 3};
+  Asset data;
+  data.name = "music";
+  data.kind = AssetKind::Blob;
+  data.data = {9, 8, 7};
+  p.assets = {cover, data};
+  p.metadata.push_back({"cover", "cover"});
+  p.metadata.push_back({"logo", "music"});
+
+  std::vector<uint8_t> bytes;
+  std::string why;
+  CHECK(serializeProgram(p, bytes, &why));
+  CHECK(get16(bytes.data() + 4) == kFormatVersion);
+  Program parsed;
+  CHECK(parseProgram(bytes, parsed, &why));
+  CHECK(parsed.meta("title") == "Aurore");
+  CHECK(parsed.meta("cover") == "cover");
+  const Asset* a = parsed.findAsset("cover");
+  CHECK(a && a->kind == AssetKind::Png && a->width == 16 && a->height == 9);
+  CHECK(a && a->data.size() == 7 && a->data[0] == 'P');
+  const Asset* b = parsed.findAsset("music");
+  CHECK(b && b->kind == AssetKind::Blob && b->data.size() == 3 && b->data[2] == 7);
+
+  // Version 1 toujours lisible et sans metadonnees.
+  Program plain = p;
+  plain.metadata.clear();
+  plain.assets.clear();
+  std::vector<uint8_t> v1;
+  CHECK(serializeProgram(plain, v1, &why, 1));
+  CHECK(get16(v1.data() + 4) == 1 && v1.size() < bytes.size());
+  Program parsedV1;
+  CHECK(parseProgram(v1, parsedV1, &why));
+  CHECK(parsedV1.metadata.empty() && parsedV1.assets.empty());
+  CHECK(parsedV1.code.size() == plain.code.size());
+
+  // Ressources et metadonnees invalides.
+  Program bad = p;
+  for (MetaEntry& e : bad.metadata)
+    if (e.key == "cover") e.value = "absent";
+  std::vector<uint8_t> tmp;
+  CHECK(!serializeProgram(bad, tmp, &why));
+  CHECK(why.find("introuvable") != std::string::npos);
+
+  bad = p;
+  bad.assets.push_back(cover);  // doublon
+  CHECK(!serializeProgram(bad, tmp, &why));
+  CHECK(why.find("double") != std::string::npos);
+
+  bad = p;
+  bad.assets[0].width = 0;
+  CHECK(!serializeProgram(bad, tmp, &why));
+  CHECK(why.find("dimensions") != std::string::npos);
+
+  bad = p;
+  bad.metadata.push_back({"title", "bis"});
+  CHECK(!serializeProgram(bad, tmp, &why));
+  CHECK(why.find("double") != std::string::npos);
+
+  bad = p;
+  bad.assets[1].data.clear();
+  CHECK(!serializeProgram(bad, tmp, &why));
+  CHECK(why.find("vide") != std::string::npos);
+
+  // V1 refuse les metadonnees.
+  CHECK(!serializeProgram(p, tmp, &why, 1));
+  CHECK(why.find("v2") != std::string::npos);
+
+  // Corruption de la section ressources detectee par la somme de controle.
+  std::vector<uint8_t> corrupt = bytes;
+  corrupt.back() ^= 0xAA;
+  CHECK(!parseProgram(corrupt, parsed, &why));
+  CHECK(why.find("somme de controle") != std::string::npos);
+}
+
 void testSaveState() {
   Program p;
   std::vector<Diagnostic> d;
@@ -278,7 +362,7 @@ void testValidation() {
   CHECK(why.find("tronque") != std::string::npos || why.find("taille") != std::string::npos);
 
   bad = good;
-  bad[4] = 2;
+  bad[4] = 99;
   CHECK(!parseProgram(bad, parsed, &why));
   CHECK(why.find("version") != std::string::npos);
 
@@ -321,6 +405,7 @@ int main() {
   testOptimizer();
   testRuntimeErrors();
   testDiagnostics();
+  testMetadataAndAssets();
   testSaveState();
   testValidation();
   if (g_fail) {

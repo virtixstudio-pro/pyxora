@@ -11,14 +11,34 @@
 
 namespace gpx3 {
 
-constexpr uint32_t kFormatVersion = 1;
+// Version 2 : sections optionnelles metadonnees et ressources embarquees.
+constexpr uint32_t kFormatVersion = 2;
 constexpr uint32_t kHeaderSize = 64;
 constexpr uint32_t kSectionFunctions = 1;
 constexpr uint32_t kSectionCode = 2;
 constexpr uint32_t kSectionDebug = 3;
+constexpr uint32_t kSectionMetadata = 4;
+constexpr uint32_t kSectionAssets = 5;
 constexpr size_t kMaxFileSize = 64u * 1024u * 1024u;
 constexpr uint32_t kMaxFunctions = 4096;
 constexpr uint32_t kMaxInstructions = 1u << 20;
+constexpr uint32_t kMaxMetadata = 128;
+constexpr uint32_t kMaxAssets = 1024;
+
+enum class AssetKind : uint32_t { Blob = 0, Png = 1 };
+
+struct MetaEntry {
+  std::string key;
+  std::string value;
+};
+
+struct Asset {
+  std::string name;
+  AssetKind kind = AssetKind::Blob;
+  uint16_t width = 0;
+  uint16_t height = 0;
+  std::vector<uint8_t> data;
+};
 
 struct FunctionInfo {
   std::string name;
@@ -42,6 +62,8 @@ struct Program {
   std::vector<Instr> code;
   std::vector<std::string> files;
   std::vector<LineEntry> lines;
+  std::vector<MetaEntry> metadata;
+  std::vector<Asset> assets;
 
   const LineEntry* lineFor(uint32_t pc) const {
     auto it = std::upper_bound(lines.begin(), lines.end(), pc,
@@ -49,6 +71,16 @@ struct Program {
     if (it == lines.begin()) return nullptr;
     --it;
     return &*it;
+  }
+  std::string meta(const std::string& key) const {
+    for (const MetaEntry& e : metadata)
+      if (e.key == key) return e.value;
+    return {};
+  }
+  const Asset* findAsset(const std::string& name) const {
+    for (const Asset& a : assets)
+      if (a.name == name) return &a;
+    return nullptr;
   }
 };
 
@@ -76,6 +108,22 @@ inline uint32_t programSignature(const Program& p) {
   for (const Instr& in : p.code) {
     add32(uint32_t(in.op));
     add32(uint32_t(in.arg));
+  }
+  add32(uint32_t(p.metadata.size()));
+  for (const MetaEntry& e : p.metadata) {
+    add32(uint32_t(e.key.size()));
+    add(e.key.data(), e.key.size());
+    add32(uint32_t(e.value.size()));
+    add(e.value.data(), e.value.size());
+  }
+  add32(uint32_t(p.assets.size()));
+  for (const Asset& a : p.assets) {
+    add32(uint32_t(a.name.size()));
+    add(a.name.data(), a.name.size());
+    add32(uint32_t(a.kind));
+    add32(uint32_t(a.width) | (uint32_t(a.height) << 16));
+    add32(uint32_t(a.data.size()));
+    add(a.data.data(), a.data.size());
   }
   return h;
 }
@@ -163,11 +211,50 @@ inline bool validateProgram(const Program& p, std::string* err) {
     if (p.files.empty() || e.file >= p.files.size()) return fail("fichier de debogage invalide");
     if (e.line == 0 || e.col == 0) return fail("position de debogage invalide");
   }
+
+  if (p.metadata.size() > kMaxMetadata) return fail("trop de metadonnees");
+  for (size_t i = 0; i < p.metadata.size(); ++i) {
+    const MetaEntry& e = p.metadata[i];
+    if (e.key.empty() || e.key.size() > 64) return fail("cle de metadonnee invalide");
+    if (e.value.size() > 4096) return fail("valeur de metadonnee trop longue : " + e.key);
+    for (size_t j = 0; j < i; ++j)
+      if (p.metadata[j].key == e.key) return fail("cle de metadonnee en double : " + e.key);
+  }
+  if (p.assets.size() > kMaxAssets) return fail("trop de ressources");
+  size_t totalAssetBytes = 0;
+  for (size_t i = 0; i < p.assets.size(); ++i) {
+    const Asset& a = p.assets[i];
+    if (a.name.empty() || a.name.size() > 255) return fail("nom de ressource invalide");
+    if (a.kind != AssetKind::Blob && a.kind != AssetKind::Png)
+      return fail("type de ressource inconnu : " + a.name);
+    if (a.kind == AssetKind::Png && (a.width == 0 || a.height == 0))
+      return fail("dimensions PNG invalides : " + a.name);
+    if (a.data.empty()) return fail("ressource vide : " + a.name);
+    if (a.data.size() > kMaxFileSize || totalAssetBytes > kMaxFileSize - a.data.size())
+      return fail("ressources trop volumineuses");
+    totalAssetBytes += a.data.size();
+    for (size_t j = 0; j < i; ++j)
+      if (p.assets[j].name == a.name) return fail("ressource en double : " + a.name);
+  }
+  for (const char* ref : {"cover", "logo"}) {
+    std::string name = p.meta(ref);
+    if (!name.empty() && !p.findAsset(name))
+      return fail(std::string("ressource ") + ref + " introuvable : " + name);
+  }
   return true;
 }
 
-inline bool serializeProgram(const Program& p, std::vector<uint8_t>& out, std::string* err) {
+inline bool serializeProgram(const Program& p, std::vector<uint8_t>& out, std::string* err,
+                             uint32_t version = kFormatVersion) {
+  if (version < 1 || version > kFormatVersion) {
+    if (err) *err = "version GPX3 demandee non geree";
+    return false;
+  }
   if (!validateProgram(p, err)) return false;
+  if (version < 2 && (!p.metadata.empty() || !p.assets.empty())) {
+    if (err) *err = "metadonnees et ressources exigent GPX3 v2";
+    return false;
+  }
   out.clear();
 
   std::vector<uint8_t> functions;
@@ -206,17 +293,43 @@ inline bool serializeProgram(const Program& p, std::vector<uint8_t>& out, std::s
     put32(debug, e.col);
   }
 
+  std::vector<uint8_t> metadata;
+  std::vector<uint8_t> assets;
+  if (version >= 2) {
+    put32(metadata, uint32_t(p.metadata.size()));
+    for (const MetaEntry& e : p.metadata) {
+      put32(metadata, uint32_t(e.key.size()));
+      metadata.insert(metadata.end(), e.key.begin(), e.key.end());
+      put32(metadata, uint32_t(e.value.size()));
+      metadata.insert(metadata.end(), e.value.begin(), e.value.end());
+    }
+    put32(assets, uint32_t(p.assets.size()));
+    for (const Asset& a : p.assets) {
+      put32(assets, uint32_t(a.name.size()));
+      assets.insert(assets.end(), a.name.begin(), a.name.end());
+      put32(assets, uint32_t(a.kind));
+      put16(assets, a.width);
+      put16(assets, a.height);
+      put32(assets, uint32_t(a.data.size()));
+      assets.insert(assets.end(), a.data.begin(), a.data.end());
+    }
+  }
+
   struct Section {
     uint32_t kind;
     const std::vector<uint8_t>* data;
   };
-  const Section sections[] = {{kSectionFunctions, &functions},
-                              {kSectionCode, &code},
-                              {kSectionDebug, &debug}};
-  const uint32_t sectionCount = 3;
+  std::vector<Section> sections = {{kSectionFunctions, &functions},
+                                   {kSectionCode, &code},
+                                   {kSectionDebug, &debug}};
+  if (version >= 2) {
+    sections.push_back({kSectionMetadata, &metadata});
+    sections.push_back({kSectionAssets, &assets});
+  }
+  const uint32_t sectionCount = uint32_t(sections.size());
   const uint32_t tableEnd = kHeaderSize + sectionCount * 12;
   uint32_t cursor = tableEnd;
-  uint32_t offsets[sectionCount];
+  std::vector<uint32_t> offsets(sectionCount);
   for (uint32_t i = 0; i < sectionCount; ++i) {
     cursor = (cursor + 3u) & ~3u;
     offsets[i] = cursor;
@@ -224,8 +337,8 @@ inline bool serializeProgram(const Program& p, std::vector<uint8_t>& out, std::s
   }
   out.assign(cursor, 0);
   std::memcpy(out.data(), "GPX3", 4);
-  out[4] = uint8_t(kFormatVersion);
-  out[5] = uint8_t(kFormatVersion >> 8);
+  out[4] = uint8_t(version);
+  out[5] = uint8_t(version >> 8);
   out[6] = 0;
   out[7] = 0;
   auto w32 = [&](uint32_t at, uint32_t v) {
@@ -260,7 +373,8 @@ inline bool parseProgram(const std::vector<uint8_t>& bytes, Program& out, std::s
   if (bytes.size() < kHeaderSize) return fail("fichier GPX3 tronque");
   if (bytes.size() > kMaxFileSize) return fail("fichier GPX3 trop volumineux");
   if (std::memcmp(bytes.data(), "GPX3", 4) != 0) return fail("signature GPX3 absente");
-  if (get16(bytes.data() + 4) != kFormatVersion) return fail("version GPX3 non geree");
+  uint32_t version = get16(bytes.data() + 4);
+  if (version < 1 || version > kFormatVersion) return fail("version GPX3 non geree");
   if (get16(bytes.data() + 6) != 0) return fail("drapeaux GPX3 non geres");
   if (get32(bytes.data() + 8) != kHeaderSize) return fail("en-tete GPX3 invalide");
   if (get32(bytes.data() + 16) != bytes.size()) return fail("taille GPX3 incoherente");
@@ -280,6 +394,7 @@ inline bool parseProgram(const std::vector<uint8_t>& bytes, Program& out, std::s
   };
   std::vector<Span> spans;
   bool hasFunctions = false, hasCode = false, hasDebug = false;
+  bool hasMetadata = false, hasAssets = false;
   for (uint32_t i = 0; i < sectionCount; ++i) {
     uint32_t at = kHeaderSize + i * 12;
     Span s{get32(bytes.data() + at), get32(bytes.data() + at + 4), get32(bytes.data() + at + 8)};
@@ -295,6 +410,12 @@ inline bool parseProgram(const std::vector<uint8_t>& bytes, Program& out, std::s
     } else if (s.kind == kSectionDebug) {
       if (hasDebug) return fail("section debogage en double");
       hasDebug = true;
+    } else if (s.kind == kSectionMetadata && version >= 2) {
+      if (hasMetadata) return fail("section metadonnees en double");
+      hasMetadata = true;
+    } else if (s.kind == kSectionAssets && version >= 2) {
+      if (hasAssets) return fail("section ressources en double");
+      hasAssets = true;
     } else {
       return fail("section GPX3 inconnue");
     }
@@ -310,10 +431,14 @@ inline bool parseProgram(const std::vector<uint8_t>& bytes, Program& out, std::s
   const Span* fs = nullptr;
   const Span* cs = nullptr;
   const Span* ds = nullptr;
+  const Span* ms = nullptr;
+  const Span* as = nullptr;
   for (const Span& s : spans) {
     if (s.kind == kSectionFunctions) fs = &s;
     else if (s.kind == kSectionCode) cs = &s;
     else if (s.kind == kSectionDebug) ds = &s;
+    else if (s.kind == kSectionMetadata) ms = &s;
+    else if (s.kind == kSectionAssets) as = &s;
   }
 
   {
@@ -395,6 +520,64 @@ inline bool parseProgram(const std::vector<uint8_t>& bytes, Program& out, std::s
       p += 16;
       out.lines.push_back(e);
     }
+  }
+
+  if (ms) {
+    const uint8_t* d = bytes.data() + ms->offset;
+    size_t n = ms->size, p = 0;
+    if (n < 4) return fail("section metadonnees tronquee");
+    uint32_t count = get32(d);
+    p = 4;
+    if (count > kMaxMetadata) return fail("trop de metadonnees");
+    out.metadata.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      if (p + 4 > n) return fail("metadonnee GPX3 tronquee");
+      uint32_t kl = get32(d + p);
+      p += 4;
+      if (kl == 0 || kl > 64 || p + kl + 4 > n) return fail("cle de metadonnee invalide");
+      std::string key(reinterpret_cast<const char*>(d + p), kl);
+      p += kl;
+      uint32_t vl = get32(d + p);
+      p += 4;
+      if (vl > 4096 || p + vl > n) return fail("valeur de metadonnee invalide");
+      std::string val(reinterpret_cast<const char*>(d + p), vl);
+      p += vl;
+      out.metadata.push_back({std::move(key), std::move(val)});
+    }
+    if (p != n) return fail("donnees en trop dans les metadonnees");
+  }
+
+  if (as) {
+    const uint8_t* d = bytes.data() + as->offset;
+    size_t n = as->size, p = 0;
+    if (n < 4) return fail("section ressources tronquee");
+    uint32_t count = get32(d);
+    p = 4;
+    if (count > kMaxAssets) return fail("trop de ressources");
+    out.assets.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      if (p + 4 > n) return fail("ressource GPX3 tronquee");
+      uint32_t nl = get32(d + p);
+      p += 4;
+      if (nl == 0 || nl > 255 || p + nl + 12 > n) return fail("nom de ressource invalide");
+      Asset a;
+      a.name.assign(reinterpret_cast<const char*>(d + p), nl);
+      p += nl;
+      uint32_t kind = get32(d + p);
+      p += 4;
+      if (kind > uint32_t(AssetKind::Png)) return fail("type de ressource inconnu");
+      a.kind = AssetKind(kind);
+      a.width = get16(d + p);
+      a.height = get16(d + p + 2);
+      p += 4;
+      uint32_t dl = get32(d + p);
+      p += 4;
+      if (dl == 0 || p + dl > n) return fail("donnees de ressource invalides : " + a.name);
+      a.data.assign(d + p, d + p + dl);
+      p += dl;
+      out.assets.push_back(std::move(a));
+    }
+    if (p != n) return fail("donnees en trop dans les ressources");
   }
 
   return validateProgram(out, err);

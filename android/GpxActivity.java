@@ -98,8 +98,19 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
       if (!f.isAbsolute()) f = new File(getFilesDir(), name);
       File parent = f.getParentFile();
       if (parent != null) parent.mkdirs();
-      FileOutputStream out = new FileOutputStream(f);
-      try { out.write(data); } finally { out.close(); }
+      File tmp = new File(f.getAbsolutePath() + ".tmp");
+      FileOutputStream out = new FileOutputStream(tmp);
+      try {
+        out.write(data);
+        out.flush();
+        try { out.getFD().sync(); } catch (Exception ignored) {}
+      } finally {
+        out.close();
+      }
+      if (!tmp.renameTo(f)) {
+        tmp.delete();
+        return false;
+      }
       return true;
     } catch (Exception ex) {
       return false;

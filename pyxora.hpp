@@ -863,11 +863,14 @@ class Platform {  // à implémenter par OS (voir platform_x11.cpp)
     return out;
   }
   virtual bool writeFile(const std::string& path, const std::vector<uint8_t>& data) {
-    FILE* f = std::fopen(path.c_str(), "wb");
+    std::string tmp = path + ".tmp";
+    FILE* f = std::fopen(tmp.c_str(), "wb");
     if (!f) return false;
     bool ok = data.empty() || std::fwrite(data.data(), 1, data.size(), f) == data.size();
-    std::fclose(f);
-    return ok;
+    if (std::fclose(f) != 0) ok = false;
+    if (ok && std::rename(tmp.c_str(), path.c_str()) == 0) return true;
+    std::remove(tmp.c_str());
+    return false;
   }
   // Export utilisateur : Downloads sur Android, dossier courant ailleurs.
   virtual bool writeExport(const std::string& name, const std::vector<uint8_t>& data) {
@@ -1175,11 +1178,14 @@ class Pyxora : public Game {
   }
   bool writeFile(const std::string& path, const std::vector<uint8_t>& data) {
     if (platform_) return platform_->writeFile(path, data);
-    FILE* f = std::fopen(path.c_str(), "wb");
+    std::string tmp = path + ".tmp";
+    FILE* f = std::fopen(tmp.c_str(), "wb");
     if (!f) return false;
     bool ok = data.empty() || std::fwrite(data.data(), 1, data.size(), f) == data.size();
-    std::fclose(f);
-    return ok;
+    if (std::fclose(f) != 0) ok = false;
+    if (ok && std::rename(tmp.c_str(), path.c_str()) == 0) return true;
+    std::remove(tmp.c_str());
+    return false;
   }
   bool writeExport(const std::string& name, const std::vector<uint8_t>& data) {
     if (platform_) return platform_->writeExport(name, data);
