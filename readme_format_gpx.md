@@ -254,3 +254,33 @@ et valider, `B` pour le dash / passer, `Z` pour la bombe.
   le TTF ne peut pas etre charge ; `gpx_text` dans les jeux GPX conserve la
   police bitmap 5x7 propre a la VM 320x180.
 - Regenerer la police : `python3 tools/gen_ui_font.py` (necessite fontTools).
+
+## 8. GPXC et executables GPX3
+
+`tools/gpxc` compile un langage type en executables `GPX3`, sans remplacer
+GPXG v1/v2 : les deux formats coexistent.
+
+    tools/gpxc jeu.gpx -o jeu.gpx3
+    tools/gpxc --check jeu.gpx3
+
+Le source accepte `fn`, `let` (immuable), `var`, `int`, `bool`, `void`, `if`,
+`else`, `while`, `return`, les fonctions avec recursion, les operateurs
+arithmetiques et logiques, et les primitives `clear`, `color`, `rect`,
+`frame`, `input`, `sound`, `quit`. `main` doit etre declare
+`fn main() -> int`. Les erreurs indiquent `fichier:ligne:colonne`.
+
+`GPX3` version 1 : en-tete de 64 octets (signature `GPX3`, version u16,
+drapeaux u16, taille d'en-tete u32, somme FNV-1a u32 des octets apres
+l'en-tete, taille totale u32, index de `main` u32, nombre de sections u32),
+suivi d'une table de sections `(type u32, offset u32, taille u32)` alignees
+sur 4 octets : fonctions (1), code (2) et debogage (3). Chaque instruction
+fait 8 octets (opcode u8, trois octets reserves nuls, operande i32). Le
+chargeur valide la somme de controle, les bornes, les opcodes, les sauts et
+les variables locales avant execution. Le compilateur effectue le pliage des
+constantes, simplifie les operations neutres et supprime le code inatteignable.
+
+La machine GPX3 (`gpx/runtime.hpp`) est une pile 32 bits, framebuffer
+320x180, budget de 5 000 000 instructions par image, sans partage de code
+avec la VM MIPS GPXG. `clear` et `rect` dessinent dans le framebuffer,
+`input` renvoie le masque de boutons, `sound` emet un evenement
+(frequence, duree, volume), `frame` rend la main et `quit` termine.

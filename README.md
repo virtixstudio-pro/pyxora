@@ -31,6 +31,7 @@ détaillés dans [`readme_format_gpx.md`](readme_format_gpx.md).
 - Rendu 2.5D isométrique (`pyxora25.hpp`) : scène texte `.gpx25` autonome (grille jusqu'à 32x32, hauteurs 0 à 6, 6 tuiles dont `MUR` infranchissable, 7 objets dont `COEUR` et `PIC`), projection, picking, tri de profondeur, ombres, éditeur et gameplay (saut, attaque, dash, vies, pièces, slimes, caisses, eau/lave, validation de niveau), 4 modes `Adventure`, `Race`, `Arena`, `Smash` avec chrono
 - Émulateur GPX (`pyxora_gpx.hpp`) : VM 32 bits type MIPS (versions 1 et 2, delais de branchement, instructions etendues, `SWL`/`SWR`/`TEQ`), 1 Mio de mémoire, écran 320x180, chargeur GPXG brut, conteneur `XVG1` (`.xv`), ZIP stocké ou deflate (`.zip`) et vidéo `GPXV` (`.gpxv`)
 - Jeux GPX compilés en C : `tools/gpxcc` (Clang MIPS32 → GPXG v2, `--pack` pour `.xv`/`.zip`), bibliothèque `tools/gpxlib.h`, jeu complet `games/operation_aurore/main.c` livré dans `builds/operation_aurore.*`
+- Compilateur GPXC et format GPX3 : `tools/gpxc` (lexer, parser, typage, IR, optimisation, codegen, validation), en-têtes `gpx/compiler.hpp`, `gpx/format.hpp`, `gpx/runtime.hpp`, test `tests/test_gpxc.cpp` ; GPXG v1/v2 reste inchangé
 - Reglages persistants (`pyxora_settings.hpp`) : volumes général/effets, mute, FPS, taille et sens du pad (gaucher), vitesse 1x à 3x, lissage actif par défaut, scanlines, affichage du pad, sauvegarde `settings.cfg`
 - Interface ImGui locale (`third_party/imgui/` + backend logiciel `pyxora_imgui.hpp`) pour les fenêtres de paramètres et de création
 - Import de fichiers sur Android via `requestImport()` / `pollImport()` (sélecteur système)
@@ -254,7 +255,8 @@ Exemples complets :
   scripts de construction (`build.sh`, `build_gpxgame.sh`, `export.sh`)
 - `examples/` : cinq jeux d'exemple
 - `games/operation_aurore/main.c` : jeu GPX complet (titre, cinématique, shoot'em up, boss, debriefing)
-- `tools/` : `gpxcc` (C → GPXG), `gpxlib.h`, `gpx.ld`, polices bitmap et outil `gpxv_tool.py`
+- `tools/` : `gpxcc` (C → GPXG), `gpxc` (GPXScript → GPX3), `gpxlib.h`, `gpx.ld`, polices bitmap et outil `gpxv_tool.py`
+- `gpx/` : modules GPX3 (`core.hpp`, `format.hpp`, `compiler.hpp`, `runtime.hpp`)
 - `demos/`, `builds/` : vidéo de démonstration et jeux GPX livrés (`.gpxg`, `.xv`, `.zip`)
 - `assets/` : images PNG et sons WAV
 - `third_party/` : `stb_image.h` et Dear ImGui 1.92.9 (licences MIT, voir `THIRD_PARTY.md`)

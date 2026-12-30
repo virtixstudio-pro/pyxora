@@ -79,3 +79,12 @@ target_include_directories(test_phase7 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(test_phase7 PRIVATE PYXORA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_options(test_phase7 PRIVATE -Wall -Wextra)
 add_test(NAME phase7 COMMAND test_phase7)
+
+add_executable(gpxc tools/gpxc.cpp)
+target_include_directories(gpxc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(gpxc PRIVATE -Wall -Wextra)
+
+add_executable(test_gpxc tests/test_gpxc.cpp)
+target_include_directories(test_gpxc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_gpxc PRIVATE -Wall -Wextra)
+add_test(NAME gpxc COMMAND test_gpxc)

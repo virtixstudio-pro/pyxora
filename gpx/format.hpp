@@ -1,0 +1,375 @@
+// Copyright (c) 2026 VIRTIX STUDIO. Tous droits reserves.
+// Conteneur GPX3 versionne : sections fonctions, code et debogage.
+#pragma once
+
+#include <algorithm>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "gpx/core.hpp"
+
+namespace gpx3 {
+
+constexpr uint32_t kFormatVersion = 1;
+constexpr uint32_t kHeaderSize = 64;
+constexpr uint32_t kSectionFunctions = 1;
+constexpr uint32_t kSectionCode = 2;
+constexpr uint32_t kSectionDebug = 3;
+constexpr size_t kMaxFileSize = 64u * 1024u * 1024u;
+constexpr uint32_t kMaxFunctions = 4096;
+constexpr uint32_t kMaxInstructions = 1u << 20;
+
+struct FunctionInfo {
+  std::string name;
+  uint32_t codeStart = 0;
+  uint32_t codeCount = 0;
+  uint16_t paramCount = 0;
+  uint16_t localCount = 0;
+  Type retType = Type::Void;
+};
+
+struct LineEntry {
+  uint32_t pc = 0;
+  uint32_t file = 0;
+  uint32_t line = 1;
+  uint32_t col = 1;
+};
+
+struct Program {
+  uint32_t entry = 0;
+  std::vector<FunctionInfo> functions;
+  std::vector<Instr> code;
+  std::vector<std::string> files;
+  std::vector<LineEntry> lines;
+
+  const LineEntry* lineFor(uint32_t pc) const {
+    auto it = std::upper_bound(lines.begin(), lines.end(), pc,
+                               [](uint32_t v, const LineEntry& e) { return v < e.pc; });
+    if (it == lines.begin()) return nullptr;
+    --it;
+    return &*it;
+  }
+};
+
+inline bool validateProgram(const Program& p, std::string* err) {
+  auto fail = [&](const std::string& m) {
+    if (err) *err = m;
+    return false;
+  };
+  if (p.functions.empty()) return fail("aucune fonction");
+  if (p.functions.size() > kMaxFunctions) return fail("trop de fonctions");
+  if (p.code.empty()) return fail("code vide");
+  if (p.code.size() > kMaxInstructions) return fail("code trop volumineux");
+  if (p.entry >= p.functions.size()) return fail("fonction d'entree invalide");
+  const FunctionInfo& mainFn = p.functions[p.entry];
+  if (mainFn.name != "main") return fail("la fonction d'entree doit s'appeler main");
+  if (mainFn.paramCount != 0) return fail("main ne doit pas avoir de parametre");
+  if (mainFn.retType != Type::Int) return fail("main doit retourner int");
+
+  std::vector<size_t> order(p.functions.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::sort(order.begin(), order.end(),
+            [&](size_t a, size_t b) { return p.functions[a].codeStart < p.functions[b].codeStart; });
+  uint32_t expect = 0;
+  for (size_t idx : order) {
+    const FunctionInfo& f = p.functions[idx];
+    if (f.name.empty() || f.name.size() > 255) return fail("nom de fonction invalide");
+    if (f.paramCount > 64) return fail("trop de parametres dans " + f.name);
+    if (f.localCount > 1024) return fail("trop de variables locales dans " + f.name);
+    if (f.paramCount > f.localCount) return fail("nombre de parametres incoherent dans " + f.name);
+    if (f.retType != Type::Void && f.retType != Type::Int && f.retType != Type::Bool)
+      return fail("type de retour invalide dans " + f.name);
+    if (f.codeCount == 0) return fail("fonction vide : " + f.name);
+    if (f.codeStart != expect) return fail("plages de code non contigues");
+    if (f.codeStart > p.code.size() || f.codeCount > p.code.size() - f.codeStart)
+      return fail("plage de code hors limites dans " + f.name);
+    expect = f.codeStart + f.codeCount;
+  }
+  if (expect != p.code.size()) return fail("code non couvert par les fonctions");
+
+  for (size_t fi = 0; fi < p.functions.size(); ++fi) {
+    const FunctionInfo& f = p.functions[fi];
+    uint32_t start = f.codeStart, end = f.codeStart + f.codeCount;
+    for (uint32_t pc = start; pc < end; ++pc) {
+      const Instr& in = p.code[pc];
+      uint32_t op = uint32_t(in.op);
+      if (!validOp(op)) return fail("opcode inconnu a l'instruction " + std::to_string(pc));
+      switch (in.op) {
+        case Op::LoadLocal:
+        case Op::StoreLocal:
+          if (in.arg < 0 || uint32_t(in.arg) >= f.localCount)
+            return fail("variable locale hors limites a l'instruction " + std::to_string(pc));
+          break;
+        case Op::Jmp:
+        case Op::Jz:
+        case Op::Jnz:
+          if (in.arg < 0 || uint32_t(in.arg) < start || uint32_t(in.arg) >= end)
+            return fail("saut hors de la fonction a l'instruction " + std::to_string(pc));
+          break;
+        case Op::Call:
+          if (in.arg < 0 || uint32_t(in.arg) >= p.functions.size())
+            return fail("appel de fonction invalide a l'instruction " + std::to_string(pc));
+          break;
+        case Op::Builtin:
+          if (in.arg < 0 || uint32_t(in.arg) > uint32_t(Builtin::Last))
+            return fail("primitive inconnue a l'instruction " + std::to_string(pc));
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  if (!p.files.empty()) {
+    for (size_t i = 0; i < p.files.size(); ++i)
+      if (p.files[i].empty() || p.files[i].size() > 4096)
+        return fail("nom de fichier de debogage invalide");
+  }
+  uint32_t lastPc = 0;
+  for (size_t i = 0; i < p.lines.size(); ++i) {
+    const LineEntry& e = p.lines[i];
+    if (i > 0 && e.pc < lastPc) return fail("table de lignes non triee");
+    lastPc = e.pc;
+    if (e.pc >= p.code.size()) return fail("ligne de debogage hors du code");
+    if (p.files.empty() || e.file >= p.files.size()) return fail("fichier de debogage invalide");
+    if (e.line == 0 || e.col == 0) return fail("position de debogage invalide");
+  }
+  return true;
+}
+
+inline bool serializeProgram(const Program& p, std::vector<uint8_t>& out, std::string* err) {
+  if (!validateProgram(p, err)) return false;
+  out.clear();
+
+  std::vector<uint8_t> functions;
+  put32(functions, uint32_t(p.functions.size()));
+  for (const FunctionInfo& f : p.functions) {
+    put32(functions, uint32_t(f.name.size()));
+    functions.insert(functions.end(), f.name.begin(), f.name.end());
+    put32(functions, f.codeStart);
+    put32(functions, f.codeCount);
+    put16(functions, f.paramCount);
+    put16(functions, f.localCount);
+    put32(functions, uint32_t(f.retType));
+  }
+
+  std::vector<uint8_t> code;
+  code.reserve(p.code.size() * 8);
+  for (const Instr& in : p.code) {
+    code.push_back(uint8_t(in.op));
+    code.push_back(0);
+    code.push_back(0);
+    code.push_back(0);
+    put32(code, uint32_t(in.arg));
+  }
+
+  std::vector<uint8_t> debug;
+  put32(debug, uint32_t(p.files.size()));
+  for (const std::string& s : p.files) {
+    put32(debug, uint32_t(s.size()));
+    debug.insert(debug.end(), s.begin(), s.end());
+  }
+  put32(debug, uint32_t(p.lines.size()));
+  for (const LineEntry& e : p.lines) {
+    put32(debug, e.pc);
+    put32(debug, e.file);
+    put32(debug, e.line);
+    put32(debug, e.col);
+  }
+
+  struct Section {
+    uint32_t kind;
+    const std::vector<uint8_t>* data;
+  };
+  const Section sections[] = {{kSectionFunctions, &functions},
+                              {kSectionCode, &code},
+                              {kSectionDebug, &debug}};
+  const uint32_t sectionCount = 3;
+  const uint32_t tableEnd = kHeaderSize + sectionCount * 12;
+  uint32_t cursor = tableEnd;
+  uint32_t offsets[sectionCount];
+  for (uint32_t i = 0; i < sectionCount; ++i) {
+    cursor = (cursor + 3u) & ~3u;
+    offsets[i] = cursor;
+    cursor += uint32_t(sections[i].data->size());
+  }
+  out.assign(cursor, 0);
+  std::memcpy(out.data(), "GPX3", 4);
+  out[4] = uint8_t(kFormatVersion);
+  out[5] = uint8_t(kFormatVersion >> 8);
+  out[6] = 0;
+  out[7] = 0;
+  auto w32 = [&](uint32_t at, uint32_t v) {
+    out[at] = uint8_t(v);
+    out[at + 1] = uint8_t(v >> 8);
+    out[at + 2] = uint8_t(v >> 16);
+    out[at + 3] = uint8_t(v >> 24);
+  };
+  w32(8, kHeaderSize);
+  w32(16, uint32_t(out.size()));
+  w32(20, p.entry);
+  w32(24, sectionCount);
+  uint32_t toff = kHeaderSize;
+  for (uint32_t i = 0; i < sectionCount; ++i) {
+    w32(toff, sections[i].kind);
+    w32(toff + 4, offsets[i]);
+    w32(toff + 8, uint32_t(sections[i].data->size()));
+    if (!sections[i].data->empty())
+      std::memcpy(out.data() + offsets[i], sections[i].data->data(), sections[i].data->size());
+    toff += 12;
+  }
+  w32(12, fnv1a(out.data() + kHeaderSize, out.size() - kHeaderSize));
+  return true;
+}
+
+inline bool parseProgram(const std::vector<uint8_t>& bytes, Program& out, std::string* err) {
+  auto fail = [&](const std::string& m) {
+    if (err) *err = m;
+    return false;
+  };
+  out = Program();
+  if (bytes.size() < kHeaderSize) return fail("fichier GPX3 tronque");
+  if (bytes.size() > kMaxFileSize) return fail("fichier GPX3 trop volumineux");
+  if (std::memcmp(bytes.data(), "GPX3", 4) != 0) return fail("signature GPX3 absente");
+  if (get16(bytes.data() + 4) != kFormatVersion) return fail("version GPX3 non geree");
+  if (get16(bytes.data() + 6) != 0) return fail("drapeaux GPX3 non geres");
+  if (get32(bytes.data() + 8) != kHeaderSize) return fail("en-tete GPX3 invalide");
+  if (get32(bytes.data() + 16) != bytes.size()) return fail("taille GPX3 incoherente");
+  for (uint32_t i = 28; i < kHeaderSize; ++i)
+    if (bytes[i] != 0) return fail("reserve GPX3 non nul");
+  uint32_t checksum = get32(bytes.data() + 12);
+  if (checksum != fnv1a(bytes.data() + kHeaderSize, bytes.size() - kHeaderSize))
+    return fail("somme de controle GPX3 invalide");
+  out.entry = get32(bytes.data() + 20);
+  uint32_t sectionCount = get32(bytes.data() + 24);
+  if (sectionCount < 2 || sectionCount > 16) return fail("nombre de sections GPX3 invalide");
+  uint64_t tableEnd64 = uint64_t(kHeaderSize) + uint64_t(sectionCount) * 12;
+  if (tableEnd64 > bytes.size()) return fail("table des sections GPX3 tronquee");
+
+  struct Span {
+    uint32_t kind, offset, size;
+  };
+  std::vector<Span> spans;
+  bool hasFunctions = false, hasCode = false, hasDebug = false;
+  for (uint32_t i = 0; i < sectionCount; ++i) {
+    uint32_t at = kHeaderSize + i * 12;
+    Span s{get32(bytes.data() + at), get32(bytes.data() + at + 4), get32(bytes.data() + at + 8)};
+    if (s.offset < tableEnd64 || (s.offset & 3u) != 0) return fail("section GPX3 mal alignee");
+    if (s.offset > bytes.size() || s.size > bytes.size() - s.offset)
+      return fail("section GPX3 hors limites");
+    if (s.kind == kSectionFunctions) {
+      if (hasFunctions) return fail("section fonctions en double");
+      hasFunctions = true;
+    } else if (s.kind == kSectionCode) {
+      if (hasCode) return fail("section code en double");
+      hasCode = true;
+    } else if (s.kind == kSectionDebug) {
+      if (hasDebug) return fail("section debogage en double");
+      hasDebug = true;
+    } else {
+      return fail("section GPX3 inconnue");
+    }
+    spans.push_back(s);
+  }
+  std::sort(spans.begin(), spans.end(),
+            [](const Span& a, const Span& b) { return a.offset < b.offset; });
+  for (size_t i = 1; i < spans.size(); ++i)
+    if (spans[i].offset < spans[i - 1].offset + spans[i - 1].size)
+      return fail("sections GPX3 qui se chevauchent");
+  if (!hasFunctions || !hasCode) return fail("sections obligatoires GPX3 manquantes");
+
+  const Span* fs = nullptr;
+  const Span* cs = nullptr;
+  const Span* ds = nullptr;
+  for (const Span& s : spans) {
+    if (s.kind == kSectionFunctions) fs = &s;
+    else if (s.kind == kSectionCode) cs = &s;
+    else if (s.kind == kSectionDebug) ds = &s;
+  }
+
+  {
+    const uint8_t* d = bytes.data() + fs->offset;
+    size_t n = fs->size, p = 0;
+    if (n < 4) return fail("section fonctions tronquee");
+    uint32_t count = get32(d);
+    p = 4;
+    if (count == 0 || count > kMaxFunctions) return fail("nombre de fonctions invalide");
+    out.functions.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      if (p + 4 > n) return fail("fonction GPX3 tronquee");
+      uint32_t nameLen = get32(d + p);
+      p += 4;
+      if (nameLen == 0 || nameLen > 255 || p + nameLen + 16 > n)
+        return fail("nom ou en-tete de fonction GPX3 invalide");
+      FunctionInfo f;
+      f.name.assign(reinterpret_cast<const char*>(d + p), nameLen);
+      p += nameLen;
+      f.codeStart = get32(d + p);
+      f.codeCount = get32(d + p + 4);
+      f.paramCount = get16(d + p + 8);
+      f.localCount = get16(d + p + 10);
+      uint32_t ret = get32(d + p + 12);
+      if (ret > uint32_t(Type::Bool)) return fail("type de retour GPX3 invalide");
+      f.retType = Type(ret);
+      p += 16;
+      out.functions.push_back(f);
+    }
+    if (p != n) return fail("donnees en trop dans la section fonctions");
+  }
+
+  {
+    if (cs->size % 8 != 0) return fail("section code GPX3 mal formee");
+    size_t count = cs->size / 8;
+    if (count == 0 || count > kMaxInstructions) return fail("taille de code GPX3 invalide");
+    out.code.reserve(count);
+    const uint8_t* d = bytes.data() + cs->offset;
+    for (size_t i = 0; i < count; ++i) {
+      const uint8_t* q = d + i * 8;
+      if (q[1] != 0 || q[2] != 0 || q[3] != 0)
+        return fail("instruction GPX3 invalide a l'index " + std::to_string(i));
+      uint32_t op = q[0];
+      if (!validOp(op)) return fail("opcode GPX3 inconnu a l'instruction " + std::to_string(i));
+      Instr in;
+      in.op = Op(op);
+      in.arg = int32_t(get32(q + 4));
+      out.code.push_back(in);
+    }
+  }
+
+  if (ds) {
+    const uint8_t* d = bytes.data() + ds->offset;
+    size_t n = ds->size, p = 0;
+    if (n < 4) return fail("section debogage tronquee");
+    uint32_t fileCount = get32(d);
+    p = 4;
+    if (fileCount > 4096) return fail("trop de fichiers de debogage");
+    out.files.reserve(fileCount);
+    for (uint32_t i = 0; i < fileCount; ++i) {
+      if (p + 4 > n) return fail("fichier de debogage tronque");
+      uint32_t len = get32(d + p);
+      p += 4;
+      if (len == 0 || len > 4096 || p + len > n) return fail("nom de fichier de debogage invalide");
+      out.files.emplace_back(reinterpret_cast<const char*>(d + p), len);
+      p += len;
+    }
+    if (p + 4 > n) return fail("table de lignes GPX3 tronquee");
+    uint32_t lineCount = get32(d + p);
+    p += 4;
+    if (uint64_t(p) + uint64_t(lineCount) * 16 != n) return fail("table de lignes GPX3 incoherente");
+    out.lines.reserve(lineCount);
+    for (uint32_t i = 0; i < lineCount; ++i) {
+      LineEntry e;
+      e.pc = get32(d + p);
+      e.file = get32(d + p + 4);
+      e.line = get32(d + p + 8);
+      e.col = get32(d + p + 12);
+      p += 16;
+      out.lines.push_back(e);
+    }
+  }
+
+  return validateProgram(out, err);
+}
+
+}  // namespace gpx3
