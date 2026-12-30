@@ -31,6 +31,7 @@ class Vm {
   int exitCode = 0;
   uint64_t framesRun = 0;
   std::string error;
+  std::string savePath;
 
   Vm() : fb(size_t(GW) * GH, 0xFF000000u) {}
 
@@ -85,6 +86,112 @@ class Vm {
       fail("budget d'instructions depasse (frame() manquant ?)");
     if (frameDone) ++framesRun;
     return error.empty();
+  }
+
+  std::vector<uint8_t> saveState() const {
+    std::vector<uint8_t> out;
+    if (!loaded_ || frames_.empty()) return out;
+    out.insert(out.end(), {'G', '3', 'S', 'T'});
+    put32(out, 1);
+    put32(out, programSignature(program));
+    put32(out, pc_);
+    put32(out, inputMask_);
+    put32(out, cr_);
+    put32(out, cg_);
+    put32(out, cb_);
+    put32(out, exited ? 1u : 0u);
+    put32(out, frameDone ? 1u : 0u);
+    put32(out, uint32_t(exitCode));
+    put32(out, uint32_t(framesRun & 0xFFFFFFFFu));
+    put32(out, uint32_t(framesRun >> 32));
+    put32(out, uint32_t(stack_.size()));
+    put32(out, uint32_t(frames_.size()));
+    for (int32_t v : stack_) put32(out, uint32_t(v));
+    for (const Frame& f : frames_) {
+      put32(out, f.func);
+      put32(out, f.returnPc);
+      put32(out, uint32_t(f.base));
+    }
+    put32(out, uint32_t(fb.size()));
+    for (uint32_t px : fb) put32(out, px);
+    return out;
+  }
+
+  bool loadState(const std::vector<uint8_t>& bytes, std::string* why = nullptr) {
+    auto failLoad = [&](const char* msg) {
+      if (why) *why = msg;
+      return false;
+    };
+    if (!loaded_ || program.functions.empty()) return failLoad("aucun programme GPX3 charge");
+    if (bytes.size() < 64 || std::memcmp(bytes.data(), "G3ST", 4) != 0)
+      return failLoad("etat GPX3 invalide");
+    size_t p = 4;
+    auto rd32 = [&](uint32_t& v) {
+      if (p + 4 > bytes.size()) return false;
+      v = get32(bytes.data() + p);
+      p += 4;
+      return true;
+    };
+    uint32_t version = 0, sig = 0, pc = 0, mask = 0, r = 0, g = 0, b = 0;
+    uint32_t ex = 0, fd = 0, code = 0, runLo = 0, runHi = 0, stackN = 0, frameN = 0;
+    if (!rd32(version) || !rd32(sig) || !rd32(pc) || !rd32(mask) || !rd32(r) || !rd32(g) ||
+        !rd32(b) || !rd32(ex) || !rd32(fd) || !rd32(code) || !rd32(runLo) || !rd32(runHi) ||
+        !rd32(stackN) || !rd32(frameN))
+      return failLoad("etat GPX3 tronque");
+    if (version != 1) return failLoad("version d'etat GPX3 non geree");
+    if (sig != programSignature(program)) return failLoad("etat GPX3 incompatible avec le programme");
+    if (pc >= program.code.size()) return failLoad("compteur programme d'etat invalide");
+    if (r > 255 || g > 255 || b > 255) return failLoad("couleur d'etat invalide");
+    if (stackN > 65536 || frameN == 0 || frameN > 256) return failLoad("pile d'etat invalide");
+    if (bytes.size() < p + size_t(stackN) * 4 + size_t(frameN) * 12 + 4)
+      return failLoad("etat GPX3 tronque");
+    std::vector<int32_t> stack;
+    stack.reserve(stackN);
+    for (uint32_t i = 0; i < stackN; ++i) {
+      uint32_t w = 0;
+      if (!rd32(w)) return failLoad("etat GPX3 tronque");
+      stack.push_back(int32_t(w));
+    }
+    std::vector<Frame> frames;
+    frames.reserve(frameN);
+    for (uint32_t i = 0; i < frameN; ++i) {
+      uint32_t fn = 0, ret = 0, base = 0;
+      if (!rd32(fn) || !rd32(ret) || !rd32(base)) return failLoad("etat GPX3 tronque");
+      if (fn >= program.functions.size()) return failLoad("fonction d'etat invalide");
+      const FunctionInfo& fi = program.functions[fn];
+      if (base > stack.size() || base + fi.localCount > stack.size())
+        return failLoad("cadre d'appel d'etat invalide");
+      if (i > 0 && (ret >= program.code.size() || ret < fi.codeStart ||
+                    ret > fi.codeStart + fi.codeCount))
+        return failLoad("retour d'appel d'etat invalide");
+      frames.push_back({fn, ret, base});
+    }
+    uint32_t fbN = 0;
+    if (!rd32(fbN) || fbN != uint32_t(GW * GH)) return failLoad("framebuffer d'etat invalide");
+    if (p + size_t(fbN) * 4 != bytes.size()) return failLoad("taille d'etat GPX3 incoherente");
+    std::vector<uint32_t> snapshot;
+    snapshot.reserve(fbN);
+    for (uint32_t i = 0; i < fbN; ++i) {
+      uint32_t px = 0;
+      if (!rd32(px)) return failLoad("etat GPX3 tronque");
+      snapshot.push_back(px);
+    }
+    pc_ = pc;
+    curPc_ = pc;
+    inputMask_ = mask;
+    cr_ = uint8_t(r);
+    cg_ = uint8_t(g);
+    cb_ = uint8_t(b);
+    exited = ex != 0;
+    frameDone = fd != 0;
+    exitCode = int32_t(code);
+    framesRun = (uint64_t(runHi) << 32) | runLo;
+    stack_ = std::move(stack);
+    frames_ = std::move(frames);
+    fb = std::move(snapshot);
+    sounds.clear();
+    error.clear();
+    return true;
   }
 
  private:

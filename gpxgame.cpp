@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "gpx/runtime.hpp"
 #include "gpx_demo.hpp"
 #include "gpxv_demo.hpp"
 #include "pyxora_gpx.hpp"
@@ -110,7 +111,9 @@ void addRecent(Pyxora& g, std::vector<Recent>& r, const std::string& name,
                const std::vector<uint8_t>& bytes, bool video, const std::string& existing) {
   std::string file = existing;
   if (file.empty()) {
-    file = std::string(video ? "videos/" : "games/") + slugify(name) + (video ? ".gpxv" : ".gpxg");
+    bool g3 = bytes.size() >= 4 && std::memcmp(bytes.data(), "GPX3", 4) == 0;
+    std::string ext = video ? ".gpxv" : (g3 ? ".gpx3" : ".gpxg");
+    file = std::string(video ? "videos/" : "games/") + slugify(name) + ext;
     g.writeFile(libPath(g, file), bytes);
   }
   r.erase(std::remove_if(r.begin(), r.end(), [&](const Recent& e) { return e.file == file; }),
@@ -131,7 +134,7 @@ void scanLibrary(Pyxora& g, std::vector<Recent>& r) {
       if (dot == std::string::npos || dot == 0) continue;
       std::string ext = n.substr(dot + 1);
       for (char& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-      if (ext != "gpxg" && ext != "pgx" && ext != "xv" && ext != "gpxv") continue;
+      if (ext != "gpxg" && ext != "pgx" && ext != "xv" && ext != "gpx3" && ext != "gpxv") continue;
       std::string file = std::string(sub) + "/" + n;
       bool known = false;
       for (const Recent& e : r) known = known || e.file == file;
@@ -169,6 +172,7 @@ int kindOf(const std::string& ext, const std::vector<uint8_t>& b) {
   auto is = [&](const char* m) { return std::memcmp(b.data(), m, 4) == 0; };
   if ((ext == "gpxg" || ext == "pgx") && is("GPXG")) return 1;
   if (ext == "xv" && is("XVG1")) return 1;
+  if (ext == "gpx3" && is("GPX3")) return 3;
   if (ext == "gpxv" && is("GPXV")) return 2;
   return 0;
 }
@@ -193,7 +197,7 @@ int importFolder(Pyxora& g, const std::string& dir, int depth) {
       continue;
     }
     std::string ext = extOf(n);
-    if (ext != "gpxg" && ext != "pgx" && ext != "xv" && ext != "gpxv") continue;
+    if (ext != "gpxg" && ext != "pgx" && ext != "xv" && ext != "gpx3" && ext != "gpxv") continue;
     if (exists(libPath(g, "games/" + n)) || exists(libPath(g, "videos/" + n))) continue;
     std::vector<uint8_t> b;
     if (!readAll(full, b)) continue;
@@ -230,8 +234,9 @@ int main() {
   saveRecent(g, recents);
   std::string openingFile;
   gpx::Vm vm;
+  gpx3::Vm vm3;
   gpx::VideoGpx video;
-  bool isVideo = false;
+  bool isVideo = false, isGpx3 = false;
   std::vector<uint8_t> gameBytes, lastBytes = g.readFile(g.dataPath("last_gpx.bin"));
   std::string gameName = "JEU", lastName = g.readText(g.dataPath("last_gpx.txt"));
   if (lastName.empty()) lastName = "DERNIER JEU";
@@ -252,8 +257,14 @@ int main() {
   auto loadGame = [&](const std::vector<uint8_t>& bytes, const std::string& name) -> bool {
     std::string why;
     bool vid = bytes.size() >= 4 && std::memcmp(bytes.data(), "GPXV", 4) == 0;
+    bool g3 = bytes.size() >= 4 && std::memcmp(bytes.data(), "GPX3", 4) == 0;
     if (vid) {
       if (!video.loadBytes(bytes, &why)) {
+        setStatus("ERREUR: " + why, 4.f);
+        return false;
+      }
+    } else if (g3) {
+      if (!vm3.loadBytes(bytes, &why)) {
         setStatus("ERREUR: " + why, 4.f);
         return false;
       }
@@ -262,6 +273,7 @@ int main() {
       return false;
     }
     isVideo = vid;
+    isGpx3 = g3;
     gameBytes = bytes;
     gameName = name.empty() ? "JEU" : name;
     loaded = true;
@@ -276,19 +288,50 @@ int main() {
                                              : openingFile.substr(openingFile.find('/') + 1);
       size_t dot = stem.rfind('.');
       if (dot != std::string::npos) stem = stem.substr(0, dot);
-      vm.savePath = vid ? "" : libPath(g, "saves/" + stem + ".sav");
+      std::string base = vid ? "" : libPath(g, "saves/" + stem + ".sav");
+      vm.savePath = g3 ? "" : base;
+      vm3.savePath = g3 ? base : "";
     }
     showSettings = false;
-    setStatus(vid ? "VIDEO CHARGE" : "JEU CHARGE");
+    setStatus(vid ? "VIDEO CHARGE" : (g3 ? "JEU GPX3 CHARGE" : "JEU CHARGE"));
     return true;
   };
   auto reloadCurrent = [&]() {
     if (isVideo) {
       std::string why;
       video.loadBytes(gameBytes, &why);
+    } else if (isGpx3) {
+      std::string why;
+      vm3.loadBytes(gameBytes, &why);
     } else {
       vm.loadBytes(gameBytes, nullptr);
     }
+  };
+  auto currentSavePath = [&]() -> const std::string& {
+    return isGpx3 ? vm3.savePath : vm.savePath;
+  };
+  auto currentExited = [&]() -> bool {
+    return isGpx3 ? vm3.exited : vm.exited;
+  };
+  auto currentError = [&]() -> const std::string& {
+    return isGpx3 ? vm3.error : vm.err;
+  };
+  auto currentState = [&]() -> std::vector<uint8_t> {
+    if (isVideo) return {};
+    return isGpx3 ? vm3.saveState() : vm.saveState();
+  };
+  auto restoreState = [&](const std::vector<uint8_t>& state) -> bool {
+    if (isVideo) return false;
+    return isGpx3 ? vm3.loadState(state) : vm.loadState(state);
+  };
+  auto currentFrame = [&]() -> const std::vector<uint32_t>& {
+    return isGpx3 ? vm3.fb : vm.fb;
+  };
+  auto playSounds = [&](const auto& list) {
+    for (const auto& sq : list)
+      g.play(makeTone(float(std::clamp(sq.hz, 40, 4000)),
+                      std::clamp(sq.ms, 10, 2000) / 1000.f, 0.4f),
+             settings.effectiveGain(std::clamp(sq.vol, 0, 100) / 100.f));
   };
 
   auto beginImport = [&]() {
@@ -298,8 +341,9 @@ int main() {
       return;
     }
     // Repli bureau / test : fichiers a la racine.
-    const char* cands[] = {"import.xv", "import.pgx", "import.gpxg", "import.zip",
-                           "game.xv", "game.pgx", "game.gpxg", "jeu.gpxg"};
+    const char* cands[] = {"import.xv", "import.pgx", "import.gpxg", "import.gpx3",
+                           "import.zip", "game.xv", "game.pgx", "game.gpxg",
+                           "game.gpx3", "jeu.gpxg", "jeu.gpx3"};
     for (const char* n : cands) {
       std::vector<uint8_t> b = g.readFile(n);
       if (!b.empty() && loadGame(b, n)) return;
@@ -397,31 +441,49 @@ int main() {
       if (!showSettings) {
         if (isVideo) {
           video.update(dt);
+        } else if (isGpx3) {
+          if (!vm3.exited && vm3.error.empty()) {
+            for (int i = 0; i < settings.speed; ++i) {
+              if (!vm3.runFrame(mask)) break;
+              playSounds(vm3.sounds);
+              vm3.sounds.clear();
+              if (vm3.exited) break;
+            }
+          }
         } else if (!vm.exited && vm.err.empty()) {
           for (int i = 0; i < settings.speed; ++i) {
             if (!vm.runFrame(mask)) break;
-            for (const auto& sq : vm.sounds)
-              g.play(makeTone(float(std::clamp(sq.hz, 40, 4000)), std::clamp(sq.ms, 10, 2000) / 1000.f, 0.4f),
-                     settings.effectiveGain(std::clamp(sq.vol, 0, 100) / 100.f));
+            playSounds(vm.sounds);
             vm.sounds.clear();
             if (vm.exited) break;
           }
         }
       }
       if (isVideo) video.draw(*g.canvas(), 0, 0, 3, settings.smooth, settings.scanlines);
+      else if (isGpx3)
+        gpx::drawFrameBuffer(vm3.fb.data(), *g.canvas(), 0, 0, 3, settings.smooth, settings.scanlines);
       else vm.draw(*g.canvas(), 0, 0, 3, settings.smooth, settings.scanlines);
 
       // Petite barre de menu toujours accessible.
       if (button(g, "MENU", 8, 6, 76, 28) && !overlay) showSettings = true;
       if (!showSettings && button(g, "PAUSE", 90, 6, 80, 28)) showSettings = true;
       if (!showSettings && !isVideo && !overlay) {
-        if (button(g, "SAUVER", 176, 6, 84, 28))
-          setStatus(!vm.savePath.empty() && g.writeFile(vm.savePath + ".state", vm.saveState()) ? "ETAT SAUVE" : "ECHEC SAUVEGARDE");
-        if (button(g, "CHARGER", 266, 6, 92, 28))
-          setStatus(!vm.savePath.empty() && vm.loadState(g.readFile(vm.savePath + ".state")) ? "ETAT CHARGE" : "AUCUN ETAT");
+        if (button(g, "SAUVER", 176, 6, 84, 28)) {
+          const std::string& sp = currentSavePath();
+          std::vector<uint8_t> state = currentState();
+          setStatus(!sp.empty() && !state.empty() && g.writeFile(sp + ".state", state)
+                        ? "ETAT SAUVE"
+                        : "ECHEC SAUVEGARDE");
+        }
+        if (button(g, "CHARGER", 266, 6, 92, 28)) {
+          const std::string& sp = currentSavePath();
+          setStatus(!sp.empty() && restoreState(g.readFile(sp + ".state")) ? "ETAT CHARGE"
+                                                                           : "AUCUN ETAT");
+        }
         if (button(g, "PHOTO", 364, 6, 80, 28)) {
           std::string sp = libPath(g, "screens/gpx_" + std::to_string(long(time(nullptr))) + ".bmp");
-          setStatus(saveBmp(g, sp, vm.fb, gpx::GW, gpx::GH, 3) ? "PHOTO ENREGISTREE" : "ECHEC PHOTO");
+          setStatus(saveBmp(g, sp, currentFrame(), gpx::GW, gpx::GH, 3) ? "PHOTO ENREGISTREE"
+                                                                        : "ECHEC PHOTO");
         }
       }
       if (statusT > 0) g.text(452, 14, truncateText(status, 28), colors::yellow, 1);
@@ -432,16 +494,21 @@ int main() {
         g.text(W - int(g.textWidth(fb, 1)) - 12, H - 18, fb, rgb(210, 216, 232), 1);
       }
 
-      if (!showSettings && !isVideo && (vm.exited || !vm.err.empty())) {
+      if (!showSettings && !isVideo && (currentExited() || !currentError().empty())) {
+        const std::string& err = currentError();
         g.rect(0, 0, W, H, rgb(6, 8, 14, 170));
         roundRect(g, 292, 152, 376, 236, 18, rgb(5, 6, 9, 225));
         roundRect(g, 290, 148, 376, 236, 18, rgb(24, 28, 44, 252));
-        if (!vm.err.empty()) {
+        if (!err.empty()) {
           g.textCentered(478, 174, "ERREUR", colors::red, 3);
-          g.textCentered(478, 214, truncateText(vm.err, 34), theme().texte, 2);
-          char pc[40];
-          std::snprintf(pc, sizeof pc, "PC %04X", int(vm.pc));
-          g.textCentered(478, 242, pc, theme().discret, 2);
+          g.textCentered(478, 214, truncateText(err, 54), theme().texte, 1);
+          if (isGpx3) {
+            g.textCentered(478, 242, "PROGRAMME GPX3", theme().discret, 2);
+          } else {
+            char pc[40];
+            std::snprintf(pc, sizeof pc, "PC %04X", int(vm.pc));
+            g.textCentered(478, 242, pc, theme().discret, 2);
+          }
         } else {
           g.textCentered(478, 174, "JEU TERMINE", colors::yellow, 3);
           g.textCentered(478, 216, "MERCI D'AVOIR JOUE", theme().texte, 2);
@@ -513,7 +580,8 @@ int main() {
     if (inRace) {
       g.touchPad(true);
       g.touchControls(false);
-    } else if (loaded && !showSettings && settings.showPad && !isVideo && !vm.exited && vm.err.empty()) {
+    } else if (loaded && !showSettings && settings.showPad && !isVideo && !currentExited() &&
+               currentError().empty()) {
       g.touchPad(true);
       g.touchControls(false);
     } else {

@@ -52,6 +52,34 @@ struct Program {
   }
 };
 
+inline uint32_t programSignature(const Program& p) {
+  uint32_t h = 2166136261u;
+  auto add = [&](const void* data, size_t n) {
+    const uint8_t* b = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < n; ++i) h = (h ^ b[i]) * 16777619u;
+  };
+  auto add32 = [&](uint32_t v) {
+    uint8_t b[4] = {uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24)};
+    add(b, 4);
+  };
+  add32(p.entry);
+  add32(uint32_t(p.functions.size()));
+  for (const FunctionInfo& f : p.functions) {
+    add32(uint32_t(f.name.size()));
+    add(f.name.data(), f.name.size());
+    add32(f.codeStart);
+    add32(f.codeCount);
+    add32(uint32_t(f.paramCount) | (uint32_t(f.localCount) << 16));
+    add32(uint32_t(f.retType));
+  }
+  add32(uint32_t(p.code.size()));
+  for (const Instr& in : p.code) {
+    add32(uint32_t(in.op));
+    add32(uint32_t(in.arg));
+  }
+  return h;
+}
+
 inline bool validateProgram(const Program& p, std::string* err) {
   auto fail = [&](const std::string& m) {
     if (err) *err = m;

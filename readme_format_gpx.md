@@ -284,3 +284,9 @@ La machine GPX3 (`gpx/runtime.hpp`) est une pile 32 bits, framebuffer
 avec la VM MIPS GPXG. `clear` et `rect` dessinent dans le framebuffer,
 `input` renvoie le masque de boutons, `sound` emet un evenement
 (frequence, duree, volume), `frame` rend la main et `quit` termine.
+
+GPX Game importe, scanne et execute les `.gpx3` a cote des formats
+historiques. `saveState`/`loadState` serialisent un instantane verifie
+(pile, cadres, compteur, framebuffer) avec la signature du programme.
+La sauvegarde d'etat GPX3 est stockee dans le meme dossier que celle
+de la VM GPXG.

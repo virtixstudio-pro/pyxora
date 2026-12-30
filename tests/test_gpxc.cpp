@@ -202,6 +202,62 @@ void testDiagnostics() {
   CHECK(hasPos);
 }
 
+void testSaveState() {
+  Program p;
+  std::vector<Diagnostic> d;
+  CHECK(compileSource(kSample, "sample.gpx", p, d));
+  std::vector<uint8_t> bytes;
+  std::string why;
+  CHECK(serializeProgram(p, bytes, &why));
+
+  Vm a;
+  CHECK(a.loadBytes(bytes, &why));
+  CHECK(a.runFrame(0));
+  std::vector<uint8_t> state = a.saveState();
+  CHECK(state.size() > 64 && std::memcmp(state.data(), "G3ST", 4) == 0);
+
+  Vm b;
+  CHECK(b.loadBytes(bytes, &why));
+  CHECK(b.loadState(state, &why));
+  CHECK(b.fb == a.fb && !b.exited && b.frameDone);
+  CHECK(b.runFrame(1));
+  CHECK(b.sounds.size() == 1 && b.sounds[0].hz == 440);
+  CHECK(b.runFrame(0));
+  CHECK(b.fb[10 * Vm::GW + 25] == 0xFFC82832u);
+  CHECK(b.runFrame(0));
+  CHECK(b.fb[0] == 0xFF010203u && !b.exited);
+  CHECK(b.runFrame(0));
+  CHECK(b.exited && b.exitCode == 4 && b.error.empty());
+
+  Vm c;
+  CHECK(c.loadBytes(bytes, &why));
+  std::vector<uint8_t> bad = state;
+  bad[0] = 'X';
+  CHECK(!c.loadState(bad, &why));
+  bad = state;
+  bad.resize(20);
+  CHECK(!c.loadState(bad, &why));
+  bad = state;
+  bad[4] = 9;
+  CHECK(!c.loadState(bad, &why));
+  bad = state;
+  bad[8] ^= 0xFF;  // signature programme
+  CHECK(!c.loadState(bad, &why));
+  bad = state;
+  bad.resize(bad.size() - 1);
+  CHECK(!c.loadState(bad, &why));
+
+  Program other;
+  const char* src = "fn main() -> int { clear(0, 0, 0); frame(); return 0; }\n";
+  CHECK(compileSource(src, "other.gpx", other, d));
+  std::vector<uint8_t> otherBytes;
+  CHECK(serializeProgram(other, otherBytes, &why));
+  Vm wrong;
+  CHECK(wrong.loadBytes(otherBytes, &why));
+  CHECK(!wrong.loadState(state, &why));
+  CHECK(why.find("incompatible") != std::string::npos);
+}
+
 void testValidation() {
   Program p;
   std::vector<Diagnostic> d;
@@ -265,6 +321,7 @@ int main() {
   testOptimizer();
   testRuntimeErrors();
   testDiagnostics();
+  testSaveState();
   testValidation();
   if (g_fail) {
     std::fprintf(stderr, "%d echec(s)\n", g_fail);
