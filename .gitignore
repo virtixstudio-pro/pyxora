@@ -6,3 +6,12 @@ build/
 android/out_gpxgame/
 build_termux/
 build_apk.log
+*.o
+*.a
+*.aab
+*.xv
+*.zip
+*.gpxv
+builds/*
+!builds/*.gpxg
+!builds/.gitkeep
