@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "gpx/aventure.hpp"
 #include "gpx/demo3d.hpp"
 #include "gpx/library.hpp"
 #include "gpx/runtime.hpp"
@@ -556,7 +557,8 @@ int main() {
   SaveView saveViews[7];
   float autoSaveT = 0.f;
   gpx3d::Native3DDemo demo3d;
-  bool inRace = false;
+  gpx3d::Aventure3D aventure;
+  bool inRace = false, inAventure = false;
   float statusT = 0;
   std::string status;
   auto setStatus = [&](const std::string& s, float t = 3.f) {
@@ -738,14 +740,28 @@ int main() {
   float settingsSaveT = 0.f;
   settings.apply(g);
 
+  auto set3DRender = [&]() {
+    g.setRenderFrame([&](Pyxora& gg, float alpha) {
+      if (inAventure) aventure.render(gg, settings, alpha);
+      else if (inRace) demo3d.render(gg, settings, alpha);
+    });
+  };
   auto enterRace = [&]() {
+    inAventure = false;
     inRace = true;
     if (!demo3d.inited) demo3d.init();
     g.touchPad(true);
     g.touchControls(false);
-    g.setRenderFrame([&](Pyxora& gg, float alpha) {
-      if (inRace) demo3d.render(gg, settings, alpha);
-    });
+    set3DRender();
+  };
+  auto enterAventure = [&]() {
+    inRace = false;
+    inAventure = true;
+    if (!aventure.inited) aventure.init();
+    aventure.openTitle();
+    g.touchPad(true);
+    g.touchControls(false);
+    set3DRender();
   };
 
   int rc = g.run([&](Pyxora& g) {
@@ -760,6 +776,17 @@ int main() {
     focusFrame(g);
     if (statusT > 0) statusT -= dt;
     pollImport();
+
+    // LISIERE NOIRE : aventure 3D native, rendu a la cadence d'affichage.
+    if (inAventure) {
+      aventure.update(g, dt, settings);
+      if (!aventure.consumeExit()) return;
+      inAventure = false;
+      g.clearRenderFrame();
+      g.touchPad(false);
+      g.touchControls(false);
+      setStatus("RETOUR A L'ACCUEIL", 2.f);
+    }
 
     // Mode 3D natif : simulation a 60 Hz, rendu a la cadence d'affichage.
     if (inRace) {
@@ -786,27 +813,28 @@ int main() {
       cv.rect(56, 94, 76, 3, ui::accent);
       g.text(56, 108, "JEUX ET VIDEOS GPX", ui::dim, 2);
 
-      if (flatButton(g, "CHARGER UN JEU", 56, 162, 310, 42, true) && !overlay) beginImport();
-      if (flatButton(g, "CONTINUER", 56, 212, 310, 42) && !overlay) {
+      if (flatButton(g, "LISIERE NOIRE 3D", 56, 146, 310, 38, true) && !overlay) enterAventure();
+      if (flatButton(g, "CHARGER UN JEU", 56, 190, 310, 38) && !overlay) beginImport();
+      if (flatButton(g, "CONTINUER", 56, 234, 310, 38) && !overlay) {
         if (hasLast) {
           if (loadGame(lastBytes, lastName)) setStatus("DERNIER JEU RELANCE");
         } else {
           setStatus("AUCUN DERNIER JEU", 2.f);
         }
       }
-      if (flatButton(g, "JEU DEMO", 56, 262, 310, 42) && !overlay) {
+      if (flatButton(g, "JEU DEMO", 56, 278, 310, 38) && !overlay) {
         if (loadGame(gpxDemoGame(), "DEMO")) setStatus("DEMO CHARGE");
       }
-      if (flatButton(g, "3D NATIF", 56, 312, 310, 42) && !overlay) enterRace();
-      if (flatButton(g, "VIDEO DEMO", 56, 362, 310, 42) && !overlay) {
+      if (flatButton(g, "SCENE 3D GPX", 56, 322, 310, 38) && !overlay) enterRace();
+      if (flatButton(g, "VIDEO DEMO", 56, 366, 310, 38) && !overlay) {
         if (loadGame(gpxvDemoVideo(), "VIDEO DEMO")) setStatus("VIDEO CHARGE");
       }
-      if (flatButton(g, "PARAMETRES", 56, 412, 310, 42) && !overlay) {
+      if (flatButton(g, "PARAMETRES", 56, 410, 310, 38) && !overlay) {
         showSettings = true;
         settingsTab = 0;
         settingsSub = 0;
       }
-      if (statusT > 0) g.text(56, 470, truncateText(status, 42), ui::accent, 2);
+      if (statusT > 0) g.text(56, 462, truncateText(status, 42), ui::accent, 2);
 
       // Bibliotheque : panneau translucide sur l'animation de fond.
       cv.roundRectAA(384, 92, 544, 420, 4, rgb(14, 17, 21, 190));
