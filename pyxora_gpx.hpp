@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "pyxora.hpp"
+#include "gpx/gpxg_header.hpp"
 
 namespace gpx {
 
@@ -324,6 +325,7 @@ struct Vm {
   bool inDelay = false;
   uint32_t delayTarget = 0;
   int version = 1;
+  GpxgHeader header;
   std::string err;
   uint32_t errAddr = 0;
   uint32_t input = 0;
@@ -367,6 +369,7 @@ struct Vm {
     delayed = inDelay = false;
     delayTarget = 0;
     version = 1;
+    header = GpxgHeader();
     err.clear();
     errAddr = 0;
   }
@@ -474,18 +477,23 @@ struct Vm {
     reset();
     std::vector<uint8_t> raw;
     if (!unwrapGpx(file, raw, why)) return false;
-    uint16_t ver = rd16le(raw.data() + 4);
-    uint32_t entry = rd32le(raw.data() + 6), size = rd32le(raw.data() + 10);
-    if (ver != 1 && ver != 2) { fail("version GPX non geree", ver); if (why) *why = err; return false; }
-    version = ver;
-    delayed = ver >= 2;
-    if (size > MEMSZ - BASE || raw.size() < 14 + size_t(size) || entry < BASE || entry >= BASE + size) {
-      fail("en-tete GPXG invalide", entry);
+    GpxgHeader h;
+    std::string hdrErr;
+    if (!parseGpxgHeader(raw, h, &hdrErr)) {
+      fail(hdrErr.c_str(), 0);
       if (why) *why = err;
       return false;
     }
-    std::memcpy(&mem[BASE], raw.data() + 14, size);
-    pc = entry;
+    if (h.codeSize > MEMSZ - BASE) {
+      fail("EN-TETE GPXG INVALIDE", h.entry);
+      if (why) *why = err;
+      return false;
+    }
+    version = h.version;
+    delayed = version >= 2;
+    header = h;
+    std::memcpy(&mem[BASE], raw.data() + h.codeOffset, h.codeSize);
+    pc = h.entry;
     r[29] = MEMSZ;
     return true;
   }

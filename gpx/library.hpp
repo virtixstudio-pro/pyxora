@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "gpx/format.hpp"
+#include "gpx/gpxg_header.hpp"
 
 namespace gpx3 {
 
@@ -24,8 +25,14 @@ struct GameInfo {
   std::string logoName;
   std::vector<uint8_t> coverPng;
   std::vector<uint8_t> logoPng;
+  std::vector<uint8_t> logoRgba;
+  uint16_t width = 320;
+  uint16_t height = 180;
+  uint16_t logoW = 0;
+  uint16_t logoH = 0;
+  uint32_t ramMb = 1;
   bool hasCover() const { return !coverPng.empty(); }
-  bool hasLogo() const { return !logoPng.empty(); }
+  bool hasLogo() const { return !logoPng.empty() || !logoRgba.empty(); }
 };
 
 inline bool isPngBytes(const std::vector<uint8_t>& data) {
@@ -59,7 +66,36 @@ inline bool inspectGame(const std::vector<uint8_t>& bytes, const std::string& fi
     return false;
   }
   out.title = baseName(fileName);
-  if (out.kind == GameKind::Gpx3) {
+  if (out.kind == GameKind::Gpxg) {
+    // Conteneur XVG1 : inspecte le GPXG encapsule pour ses metadonnees v3.
+    std::vector<uint8_t> sub;
+    const std::vector<uint8_t>* raw = &bytes;
+    if (bytes.size() >= 8 && std::memcmp(bytes.data(), "XVG1", 4) == 0) {
+      uint32_t sz = gpx::gpxgRd32(bytes.data() + 4);
+      if (sz > 0 && size_t(sz) <= bytes.size() - 8 &&
+          std::memcmp(bytes.data() + 8, "GPXG", 4) == 0) {
+        sub.assign(bytes.begin() + 8, bytes.begin() + 8 + long(sz));
+        raw = &sub;
+      }
+    }
+    uint16_t ver = raw->size() >= 6 ? gpx::gpxgRd16(raw->data() + 4) : 0;
+    if (ver == 3) {
+      gpx::GpxgHeader h;
+      std::string why;
+      if (!gpx::parseGpxgHeader(*raw, h, &why)) {
+        if (err) *err = why;
+        return false;
+      }
+      if (!h.title.empty()) out.title = h.title;
+      out.author = h.author;
+      out.width = h.width;
+      out.height = h.height;
+      out.ramMb = h.ramMb;
+      out.logoW = h.logoW;
+      out.logoH = h.logoH;
+      out.logoRgba = h.logoRgba;
+    }
+  } else if (out.kind == GameKind::Gpx3) {
     Program prog;
     std::string why;
     if (!parseProgram(bytes, prog, &why)) {

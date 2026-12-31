@@ -149,6 +149,26 @@ contact. La sortie ne s'ouvre qu'après toutes les pièces.
 Mémoire : 1 Mio, base `0x1000`, pile en `r29` (haut mémoire), `r0` toujours nul.
 Écran : 320x180, affiché en 3x dans une fenêtre 960x540.
 
+La version `3` (en-tête de 40 octets suivi du titre UTF-8, de l'auteur UTF-8, d'un
+logo bitmap RVBA 8888 jusqu'à 512x512, puis du code aligné sur 4 octets) ajoute :
+
+| Offset | Taille | Contenu |
+|---|---|---|
+| `0x0E` | 2 | largeur interne (`0` = auto, 320 par defaut) |
+| `0x10` | 2 | hauteur interne (`0` = auto, 180 par defaut) |
+| `0x12` | 4 | RAM demandée en Mio (`0` = auto, 1 par defaut) |
+| `0x16` | 2 | longueur du titre (octets UTF-8) |
+| `0x18` | 2 | longueur de l'auteur (octets UTF-8) |
+| `0x1A` | 2 | largeur du logo (0 = aucun) |
+| `0x1C` | 2 | hauteur du logo |
+| `0x1E` | 4 | taille du logo en octets (`largeur x hauteur x 4`) |
+| `0x22` | 2 | format du logo (`0` = RVBA 8888) |
+| `0x24` | 4 | réservé (0) |
+
+`tools/gpxcc` écrit v2 par defaut et passe en v3 avec `--v3` ou dès qu'une option
+`--title`, `--author`, `--logo logo.png`, `--res LxH`, `--width`, `--height` ou
+`--ram Mo` est fournie. Les jeux v1 et v2 restent lus sans changement.
+
 Jeu minimal vérifié (quitte tout de suite), 22 octets :
 
     47 50 58 47 01 00 00 10 00 00 08 00 00 00 0A 00 02 24 0C 00 00 00

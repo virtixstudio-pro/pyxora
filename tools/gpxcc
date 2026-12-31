@@ -2,7 +2,7 @@
 # Copyright (c) 2026 VIRTIX STUDIO. Tous droits reserves.
 # gpxcc : compile un ou plusieurs fichiers C en jeu GPXG (MIPS32, VM GPX).
 # Sorties : .gpxg, et avec --pack aussi .xv et .zip (stocke + deflate).
-import argparse, os, struct, subprocess, sys, zipfile, shutil, tempfile
+import argparse, os, struct, subprocess, sys, zipfile, shutil, tempfile, zlib
 
 BASE = 0x1000
 # Instructions implementees par la VM GPX Game (noyau + extensions MIPS32 utiles au C).
@@ -57,6 +57,125 @@ def check_code(elf, code):
             bad.append((BASE + i*4, w, 'OP=0x%02X' % op))
     return bad
 
+
+def decode_png_rgba(path):
+    """Decode un PNG 8 bits non entrelace en RVBA 8888 (logo GPXG v3)."""
+    d = open(path, 'rb').read()
+    if d[:8] != b'\x89PNG\r\n\x1a\n':
+        raise RuntimeError('logo PNG attendu : ' + path)
+    p = 8
+    w = h = depth = ctype = inter = 0
+    idat = []
+    plte = b''
+    trns = b''
+    while p + 8 <= len(d):
+        n, typ = struct.unpack_from('>I4s', d, p)
+        dat = d[p + 8:p + 8 + n]
+        p += 12 + n
+        if typ == b'IHDR':
+            w, h, depth, ctype, comp, flt, inter = struct.unpack('>IIBBBBB', dat[:13])
+        elif typ == b'IDAT':
+            idat.append(dat)
+        elif typ == b'PLTE':
+            plte = dat
+        elif typ == b'tRNS':
+            trns = dat
+        elif typ == b'IEND':
+            break
+    if depth != 8 or inter != 0 or ctype not in (0, 2, 3, 4, 6):
+        raise RuntimeError('PNG non supporte (8 bits non entrelace attendu)')
+    if not (1 <= w <= 512 and 1 <= h <= 512):
+        raise RuntimeError('logo PNG : dimensions 1 a 512 attendues')
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
+    raw = zlib.decompress(b''.join(idat))
+    stride = w * ch
+    if len(raw) < h * (stride + 1):
+        raise RuntimeError('PNG tronque')
+    rows = []
+    prev = bytearray(stride)
+    q = 0
+    for _ in range(h):
+        ft = raw[q]
+        q += 1
+        cur = bytearray(raw[q:q + stride])
+        q += stride
+        for i in range(stride):
+            a = cur[i - ch] if i >= ch else 0
+            b = prev[i]
+            c = prev[i - ch] if i >= ch else 0
+            if ft == 1:
+                cur[i] = (cur[i] + a) & 255
+            elif ft == 2:
+                cur[i] = (cur[i] + b) & 255
+            elif ft == 3:
+                cur[i] = (cur[i] + ((a + b) >> 1)) & 255
+            elif ft == 4:
+                pa = abs(b - c)
+                pb = abs(a - c)
+                pc = abs(a + b - 2 * c)
+                pr = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                cur[i] = (cur[i] + pr) & 255
+        rows.append(cur)
+        prev = cur
+    out = bytearray(w * h * 4)
+    k = 0
+    for row in rows:
+        for x in range(w):
+            if ctype == 0:
+                v = row[x]
+                out[k:k + 4] = bytes((v, v, v, 255))
+            elif ctype == 2:
+                out[k:k + 3] = row[x * 3:x * 3 + 3]
+                out[k + 3] = 255
+            elif ctype == 3:
+                idx = row[x]
+                if idx * 3 + 3 > len(plte):
+                    raise RuntimeError('palette PNG invalide')
+                out[k:k + 3] = plte[idx * 3:idx * 3 + 3]
+                out[k + 3] = trns[idx] if idx < len(trns) else 255
+            elif ctype == 4:
+                v = row[x * 2]
+                out[k:k + 4] = bytes((v, v, v, row[x * 2 + 1]))
+            else:
+                out[k:k + 4] = row[x * 4:x * 4 + 4]
+            k += 4
+    return w, h, bytes(out)
+
+def build_v3_gpxg(code, title, author, logo_path, width, height, ram):
+    if (width == 0) != (height == 0):
+        raise RuntimeError('resolution : largeur et hauteur doivent etre 0 (auto) ou toutes deux definies')
+    if not (0 <= width <= 4096 and 0 <= height <= 4096):
+        raise RuntimeError('resolution hors limites (0 a 4096)')
+    if not (0 <= ram <= 65536):
+        raise RuntimeError('RAM hors limites (0 a 65536 Mo)')
+    tb = title.encode('utf-8')
+    ab = author.encode('utf-8')
+    if len(tb) > 4096 or len(ab) > 4096:
+        raise RuntimeError('titre ou auteur trop long (4096 octets max)')
+    lw = lh = 0
+    logo = b''
+    if logo_path:
+        lw, lh, logo = decode_png_rgba(logo_path)
+    out = b'GPXG'
+    out += struct.pack('<H', 3)
+    out += struct.pack('<I', BASE)
+    out += struct.pack('<I', len(code))
+    out += struct.pack('<H', width)
+    out += struct.pack('<H', height)
+    out += struct.pack('<I', ram)
+    out += struct.pack('<H', len(tb))
+    out += struct.pack('<H', len(ab))
+    out += struct.pack('<H', lw)
+    out += struct.pack('<H', lh)
+    out += struct.pack('<I', len(logo))
+    out += struct.pack('<H', 0)
+    out += struct.pack('<I', 0)
+    out += tb + ab + logo
+    while len(out) % 4:
+        out += b'\0'
+    out += code
+    return out
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('src', nargs='+')
@@ -64,6 +183,14 @@ def main():
     ap.add_argument('--pack', action='store_true', help='genere aussi .xv et .zip')
     ap.add_argument('-I', '--include', action='append', default=[])
     ap.add_argument('--keep', action='store_true')
+    ap.add_argument('--v3', action='store_true', help='force l en-tete GPXG v3')
+    ap.add_argument('--title', default='', help='titre GPXG v3')
+    ap.add_argument('--author', default='', help='auteur GPXG v3')
+    ap.add_argument('--logo', default='', help='logo PNG RVBA (GPXG v3)')
+    ap.add_argument('--width', type=int, default=None, help='largeur interne (0 = auto)')
+    ap.add_argument('--height', type=int, default=None, help='hauteur interne (0 = auto)')
+    ap.add_argument('--res', default='', help='resolution LxH (0x0 = auto)')
+    ap.add_argument('--ram', type=int, default=None, help='RAM demandee en Mo (0 = auto)')
     a = ap.parse_args()
     out = a.out
     stem = os.path.splitext(out)[0]
@@ -103,8 +230,25 @@ def main():
     if len(code) % 4: code += b'\0' * (4 - len(code) % 4)
     if len(code) > (768 * 1024):
         sys.stderr.write('code trop volumineux\n'); sys.exit(1)
-    gpxg = b'GPXG' + struct.pack('<HII', 2, BASE, len(code)) + code
-    print('format GPXG v2 (delais de branchement + extensions MIPS32)')
+    width = a.width if a.width is not None else 0
+    height = a.height if a.height is not None else 0
+    if a.res:
+        try:
+            width, height = [int(v) for v in a.res.lower().split('x', 1)]
+        except Exception:
+            sys.stderr.write('resolution attendue au format LxH\n'); sys.exit(1)
+    ram = a.ram if a.ram is not None else 0
+    use_v3 = a.v3 or bool(a.title or a.author or a.logo or a.res) or \
+        a.width is not None or a.height is not None or a.ram is not None
+    if use_v3:
+        try:
+            gpxg = build_v3_gpxg(code, a.title, a.author, a.logo, width, height, ram)
+        except Exception as e:
+            sys.stderr.write('ERREUR GPXG v3 : %s\n' % e); sys.exit(1)
+        print('format GPXG v3 (metadonnees, logo, resolution, RAM)')
+    else:
+        gpxg = b'GPXG' + struct.pack('<HII', 2, BASE, len(code)) + code
+        print('format GPXG v2 (delais de branchement + extensions MIPS32)')
     open(out, 'wb').write(gpxg)
     if a.pack:
         xv = b'XVG1' + struct.pack('<I', len(gpxg)) + gpxg

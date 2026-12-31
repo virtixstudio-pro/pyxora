@@ -28,6 +28,31 @@ Un jeu GPXG est un programme MIPS32 little-endian execute par la VM de
   La pile initiale est en `r29 = 0x100000` (pleine, decroissante). `r0` vaut
   toujours 0. Les registres `HI`/`LO` servent a `MULT`/`DIV`/`MADD`.
 
+### Version 3 : metadonnees, logo, resolution et RAM
+
+L'en-tete v3 mesure 40 octets, suivi du titre UTF-8, de l'auteur UTF-8, du logo
+bitmap RVBA 8888 et d'un remplissage jusqu'a un multiple de 4, puis du code.
+Un logo absent a une largeur et une hauteur nulles. Les dimensions sont limitees
+a 512x512 ; titre et auteur a 4096 octets.
+
+| Offset | Taille | Contenu |
+|---|---|---|
+| 0x0E | 2 | largeur interne (`0` = auto, 320 par defaut) |
+| 0x10 | 2 | hauteur interne (`0` = auto, 180 par defaut) |
+| 0x12 | 4 | RAM demandee en Mio (`0` = auto, 1 par defaut) |
+| 0x16 | 2 | longueur du titre |
+| 0x18 | 2 | longueur de l'auteur |
+| 0x1A | 2 | largeur du logo |
+| 0x1C | 2 | hauteur du logo |
+| 0x1E | 4 | taille du logo en octets (`largeur x hauteur x 4`) |
+| 0x22 | 2 | format du logo (`0` = RVBA 8888) |
+| 0x24 | 4 | reserve (0) |
+
+`tools/gpxcc` garde v2 par defaut ; `--v3` ou une option `--title`, `--author`,
+`--logo`, `--res LxH`, `--width`, `--height`, `--ram` produit un GPXG v3.
+`gpx/library.hpp` expose titre, auteur, dimensions, RAM et logo pour le
+selecteur de jeux ; `pyxora_gpx.hpp` charge et execute les trois versions.
+
 ### Appels systeme
 
 `r2` contient le numero, les arguments sont dans `r4`, `r5`, `r6`, `r7` ;
@@ -214,7 +239,7 @@ Prerequis : `clang` capable de cibler MIPS32, `ld.lld`, `llvm-objcopy`.
   `.bss` non charge a `0x70000`.
 - `tools/gpxcc` verifie chaque instruction produite par rapport a la liste
   supportee par la VM (y compris `SWL`/`SWR` et `TEQ`) puis ecrit l'en-tete
-  GPXG version 2.
+  GPXG version 2, ou version 3 avec les options de metadonnees.
 - `--pack` produit aussi `<sortie>.xv` et `<sortie>.zip` (deflate).
 - `-I dossier` ajoute un dossier d'inclusion ; `--keep` conserve les fichiers
   temporaires (ELF, binaire).

@@ -88,3 +88,8 @@ add_executable(test_gpxc tests/test_gpxc.cpp)
 target_include_directories(test_gpxc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(test_gpxc PRIVATE -Wall -Wextra)
 add_test(NAME gpxc COMMAND test_gpxc)
+
+add_executable(test_gpxg_v3 tests/test_gpxg_v3.cpp)
+target_include_directories(test_gpxg_v3 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_gpxg_v3 PRIVATE -Wall -Wextra)
+add_test(NAME gpxg_v3 COMMAND test_gpxg_v3)

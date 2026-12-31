@@ -698,7 +698,20 @@ int main() {
     if (it == coverCache.end()) {
       Canvas c(0, 0, 0);
       if (e.info.hasCover()) c = decodePng(e.info.coverPng);
-      if ((c.w() <= 0 || c.h() <= 0) && e.info.hasLogo()) c = decodePng(e.info.logoPng);
+      if ((c.w() <= 0 || c.h() <= 0) && e.info.hasLogo()) {
+        if (!e.info.logoPng.empty()) {
+          c = decodePng(e.info.logoPng);
+        } else if (e.info.logoW > 0 && e.info.logoH > 0 &&
+                   e.info.logoRgba.size() == size_t(e.info.logoW) * e.info.logoH * 4) {
+          Canvas lc(e.info.logoW, e.info.logoH, 0);
+          for (int y = 0; y < e.info.logoH; ++y)
+            for (int x = 0; x < e.info.logoW; ++x) {
+              const uint8_t* q = &e.info.logoRgba[(size_t(y) * e.info.logoW + x) * 4];
+              lc.put(x, y, rgb(q[0], q[1], q[2], q[3]).pack());
+            }
+          c = std::move(lc);
+        }
+      }
       it = coverCache.emplace(e.file, std::move(c)).first;
     }
     return it->second.w() > 0 && it->second.h() > 0 ? &it->second : nullptr;
