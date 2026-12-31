@@ -445,10 +445,25 @@ uniform sampler2D uScene;
 uniform sampler2D uBloom;
 uniform float uBloomOn;
 uniform float uBloomStrength;
+uniform float uContrast;
+uniform float uSaturation;
+uniform float uVignette;
+uniform float uGrain;
+uniform float uSeed;
+float gradeHash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7)) + uSeed) * 43758.5453);
+}
 void main() {
   vec3 c = texture2D(uScene, vT).rgb;
   if (uBloomOn > 0.5) c += texture2D(uBloom, vT).rgb * uBloomStrength;
-  gl_FragColor = vec4(c, 1.0);
+  c = (c - 0.5) * uContrast + 0.5;
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = vec3(l) + (c - vec3(l)) * uSaturation;
+  vec2 q = vT - 0.5;
+  float v = 1.0 - uVignette * clamp(dot(q, q) * 2.2, 0.0, 1.0);
+  c *= v;
+  c += (gradeHash(gl_FragCoord.xy) - 0.5) * uGrain;
+  gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
 }
 )GLSL";
 
@@ -590,6 +605,8 @@ struct GpuRenderer {
   GLint brightScene_ = -1, brightTexel_ = -1;
   GLint blurTex_ = -1, blurDir_ = -1;
   GLint compScene_ = -1, compBloom_ = -1, compOn_ = -1, compStrength_ = -1;
+  GLint compContrast_ = -1, compSaturation_ = -1, compVignette_ = -1, compGrain_ = -1,
+        compSeed_ = -1;
   GLint fxaaTex_ = -1, fxaaTexel_ = -1;
   GLint hudTexLoc_ = -1;
   GLint partViewProj_ = -1, partScale_ = -1;
@@ -906,6 +923,11 @@ struct GpuRenderer {
     compBloom_ = composite_.loc("uBloom");
     compOn_ = composite_.loc("uBloomOn");
     compStrength_ = composite_.loc("uBloomStrength");
+    compContrast_ = composite_.loc("uContrast");
+    compSaturation_ = composite_.loc("uSaturation");
+    compVignette_ = composite_.loc("uVignette");
+    compGrain_ = composite_.loc("uGrain");
+    compSeed_ = composite_.loc("uSeed");
     fxaaTex_ = fxaa_.loc("uTex");
     fxaaTexel_ = fxaa_.loc("uTexel");
     hudTexLoc_ = hud_.loc("uHud");
@@ -1322,6 +1344,11 @@ struct GpuRenderer {
     gl.glUniform1i(compBloom_, 1);
     gl.glUniform1f(compOn_, doBloom ? 1.f : 0.f);
     gl.glUniform1f(compStrength_, ren.bloomStrength);
+    gl.glUniform1f(compContrast_, ren.contrast);
+    gl.glUniform1f(compSaturation_, ren.saturation);
+    gl.glUniform1f(compVignette_, ren.vignette);
+    gl.glUniform1f(compGrain_, ren.grain);
+    gl.glUniform1f(compSeed_, float(ren.gradeSeed % 1000u) * 0.137f);
     gl.glActiveTexture(GL_TEXTURE0);
     gl.glBindTexture(GL_TEXTURE_2D, sceneTex_);
     gl.glActiveTexture(GL_TEXTURE1);

@@ -29,6 +29,8 @@ struct Native3DDemo {
   Camera cam;
   DirectionalLight light;
   Mesh ground, cube, gem, columnBase, brazierStand, crystal;
+  // Elements de la zone de test de performance (ville en ruine).
+  Mesh trunkMesh, leafMesh, bodyMesh, headMesh, limbMesh, wheelMesh, slabMesh;
   std::vector<Mesh> ruinMeshes;
   Image floorTex, floorNormal, floorRough;
   Image stoneTex, stoneNormal, stoneRough;
@@ -48,6 +50,7 @@ struct Native3DDemo {
   int activeZone = 0;
   bool inited = false, soundReady = false;
   float t = 0.f, camYaw = 0.6f, camHeight = 3.6f, radius = 8.2f;
+  float fightBeat = 0.f;
   float prevT = 0.f, prevCamYaw = 0.6f, prevCamHeight = 3.6f;
   float emberT = 0.f;
   uint32_t burstCooldown = 0;
@@ -111,6 +114,66 @@ struct Native3DDemo {
     }
     m.computeBounds();
     return m;
+  }
+
+  // Ajoute une piece simple (boite ou cylindre) a la liste de rendu.
+  void addPart(std::vector<DrawItem>& out, const Mesh* m, Vec3 pos, Vec3 scl, uint32_t col,
+               float rough = 0.72f, float metal = 0.04f, float emis = 0.f, float rotY = 0.f,
+               float rotX = 0.f, float rotZ = 0.f, bool shadow = true) {
+    DrawItem it;
+    it.mesh = m;
+    it.model = Mat4::translation(pos) * Mat4::rotationY(rotY) * Mat4::rotationX(rotX) *
+               Mat4::rotationZ(rotZ) * Mat4::scale(scl);
+    it.material.color = col;
+    it.material.roughness = rough;
+    it.material.metallic = metal;
+    it.material.emissive = emis;
+    it.material.specular = 0.25f + 0.35f * metal;
+    it.material.reflectivity = 0.05f + 0.3f * metal;
+    it.castShadow = shadow;
+    out.push_back(it);
+  }
+
+  // Personnage stylise : corps, tete, jambes et bras animes.
+  void addPerson(std::vector<DrawItem>& out, Vec3 base, float yaw, uint32_t col, float arm,
+                 float stagger = 0.f) {
+    Vec3 c{base.x, base.y + stagger, base.z};
+    addPart(out, &bodyMesh, {c.x, c.y + 0.82f, c.z}, {1.f, 1.f, 1.f}, col, 0.68f, 0.05f, 0.f,
+            yaw, stagger * 0.4f);
+    addPart(out, &headMesh, {c.x, c.y + 1.48f, c.z}, {0.9f, 0.78f, 0.9f}, 0xFFD8A886u, 0.7f, 0.f,
+            0.f, yaw);
+    float lx = std::cos(yaw) * 0.12f, lz = std::sin(yaw) * 0.12f;
+    addPart(out, &limbMesh, {c.x - lx, c.y + 0.26f, c.z - lz}, {1.f, 3.2f, 1.f}, 0xFF243040u, 0.8f,
+            0.f, 0.f, yaw);
+    addPart(out, &limbMesh, {c.x + lx, c.y + 0.26f, c.z + lz}, {1.f, 3.2f, 1.f}, 0xFF243040u, 0.8f,
+            0.f, 0.f, yaw);
+    float ax = std::cos(yaw) * 0.3f, az = std::sin(yaw) * 0.3f;
+    addPart(out, &limbMesh, {c.x - ax, c.y + 1.06f, c.z - az}, {1.f, 3.f, 1.f}, col, 0.68f, 0.05f,
+            0.f, yaw, arm, 0.f);
+    addPart(out, &limbMesh, {c.x + ax, c.y + 1.06f, c.z + az}, {1.f, 3.f, 1.f}, col, 0.68f, 0.05f,
+            0.f, yaw, -arm, 0.f);
+  }
+
+  // Voiture en boites : carrosserie, habitacle et quatre roues.
+  void addCar(std::vector<DrawItem>& out, Vec3 pos, float yaw, uint32_t col, bool burning,
+              float tr) {
+    addPart(out, &slabMesh, {pos.x, 0.62f, pos.z}, {1.85f, 0.56f, 3.9f}, col, 0.34f, 0.55f, 0.f,
+            yaw);
+    addPart(out, &slabMesh, {pos.x, 1.12f, pos.z}, {1.55f, 0.5f, 1.95f},
+            burning ? 0xFF2A2623u : 0xFF1B2630u, 0.22f, 0.35f, 0.f, yaw);
+    float cs = std::cos(yaw), sn = std::sin(yaw);
+    const float wx[2] = {-0.92f, 0.92f}, wz[2] = {-1.22f, 1.22f};
+    for (int i = 0; i < 2; ++i)
+      for (int j = 0; j < 2; ++j) {
+        float lx = wx[i], lz = wz[j];
+        float px = pos.x + cs * lx + sn * lz;
+        float pz = pos.z - sn * lx + cs * lz;
+        addPart(out, &wheelMesh, {px, 0.34f, pz}, {0.85f, 0.85f, 0.85f}, 0xFF14161Au, 0.9f, 0.05f,
+                0.f, yaw, 0.f, 1.5708f);
+      }
+    if (burning && std::fmod(tr, 0.23f) < 0.04f)
+      addPart(out, &cube, {pos.x, 1.55f, pos.z}, {0.5f, 0.5f, 0.5f}, 0xFFFF9436u, 0.4f, 0.f, 1.1f,
+              tr * 2.f, 0.3f, 0.f, false);
   }
 
   void makeColumnMesh() {
@@ -230,6 +293,13 @@ struct Native3DDemo {
     pillarLod.maxDist = {11.f, 21.f};
     buildStoneSet(256, 4, 17u, 0xFF717A78u, 0xFF343C3Cu, floorTex, floorNormal, floorRough);
     buildStoneSet(128, 2, 41u, 0xFFA38E73u, 0xFF51463Cu, stoneTex, stoneNormal, stoneRough);
+    trunkMesh = makeCylinder(7, 3, 0.17f, 1.5f);
+    leafMesh = makeCylinder(7, 2, 1.1f, 1.35f);
+    bodyMesh = makeCylinder(8, 2, 0.23f, 0.95f);
+    headMesh = makeCube(0.34f);
+    limbMesh = makeCube(0.13f);
+    wheelMesh = makeCylinder(8, 1, 0.34f, 0.24f);
+    slabMesh = makeCube(1.f);
     cam.fovY = 0.95f;
     light.direction = normalize({-0.35f, -1.f, -0.25f});
     light.intensity = 1.22f;
@@ -365,10 +435,21 @@ struct Native3DDemo {
                          {jit * 0.25f, 0.75f + 0.2f * float(i % 2), 0.15f * jit}, 1.7f, 1.6f,
                          0xFFFF9A3Cu);
         }
+        // Fumee sombre du brasier et de la voiture en feu.
+        particles.emit({8.4f + std::sin(t * 2.1f) * 0.2f, 1.1f, -7.6f}, {0.35f, 0.9f, 0.1f}, 2.8f,
+                       1.4f, 0xFF3A3A3Cu);
+        particles.emit({-6.8f + std::cos(t * 1.7f) * 0.15f, 1.6f, 6.4f}, {-0.2f, 0.8f, 0.1f}, 2.5f,
+                       1.1f, 0xFF2E2E30u);
       }
       particles.update(dt);
     } else if (!particles.particles.empty()) {
       particles.particles.clear();
+    }
+    // Rythme de bagarre : coups secs et cris de foule synthetises.
+    fightBeat -= dt;
+    if (fightBeat <= 0.f) {
+      fightBeat = 0.52f;
+      audio.play(gpx3::AudioCue::Hit, 0.55f);
     }
     audio.update(dt);
     audio.flush(g);
@@ -425,6 +506,12 @@ struct Native3DDemo {
     ren.pointLights.clear();
     ren.pointLights.push_back({{2.3f, 1.4f + std::sin(tr * 1.8f * animFactor) * 0.25f, 0.2f},
                                {1.f, 0.68f, 0.30f}, 2.4f, 6.f});
+    // Feu de la voiture et brasier de la batisse.
+    ren.pointLights.push_back({{-6.8f, 1.8f, 6.4f}, {1.f, 0.45f, 0.16f},
+                               2.6f + 0.5f * std::sin(tr * 9.f), 8.f});
+    ren.pointLights.push_back({{12.2f * std::cos(0.62f + 3.1416f), 1.6f,
+                                12.2f * std::sin(0.62f + 3.1416f)},
+                               {1.f, 0.52f, 0.2f}, 2.2f, 7.f});
     // Lueur vacillante des braseros.
     for (int i = 0; i < 3; ++i) {
       float a = 6.2831853f * float(i) / 3.f;
@@ -609,6 +696,79 @@ struct Native3DDemo {
       items.push_back(flameItem);
     }
 
+    // Ville en ruine : maisons, arbres proceduraux, voitures, motos, fumee.
+    for (int i = 0; i < 8; ++i) {
+      float a = 0.4f + 6.2831853f * float(i) / 8.f;
+      Vec3 tp{std::cos(a) * 7.4f, 0.f, std::sin(a) * 7.4f};
+      addPart(items, &trunkMesh, tp, {1.f, 1.15f, 1.f}, 0xFF4A3828u, 0.9f, 0.f, 0.f, a);
+      float sway = std::sin(tr * 1.1f + float(i)) * 0.06f;
+      uint32_t leafCol = (i & 1) ? 0xFF2E5A38u : 0xFF3B6B41u;
+      addPart(items, &leafMesh, {tp.x, 1.75f, tp.z}, {1.f, 1.f + 0.15f * float(i & 1), 1.f}, leafCol,
+              0.86f, 0.f, 0.f, a, sway);
+      addPart(items, &leafMesh, {tp.x + 0.25f, 2.5f, tp.z - 0.15f}, {0.68f, 0.75f, 0.68f},
+              0xFF35633Du, 0.86f, 0.f, 0.f, a + 1.1f, -sway);
+    }
+    // Quatre batisses en ruine avec toits effondres.
+    for (int i = 0; i < 4; ++i) {
+      float a = 0.62f + 1.5708f * float(i);
+      Vec3 hp{std::cos(a) * 12.2f, 0.f, std::sin(a) * 12.2f};
+      float ry = a + 0.35f;
+      uint32_t wallCol = (i & 1) ? 0xFF6A6259u : 0xFF7A6A58u;
+      addPart(items, &slabMesh, {hp.x, 1.5f, hp.z}, {4.2f, 3.0f, 3.4f}, wallCol, 0.88f, 0.02f, 0.f,
+              ry);
+      addPart(items, &slabMesh, {hp.x, 3.08f, hp.z}, {4.6f, 0.22f, 3.8f}, 0xFF3E382Fu, 0.9f,
+              0.02f, 0.f, ry, 0.08f * float(i & 1 ? 1 : -1), 0.06f);
+      // Fenetres noires et breche lumineuse.
+      addPart(items, &cube, {hp.x, 1.9f, hp.z}, {0.85f, 1.1f, 0.12f}, 0xFF161A20u, 0.4f, 0.1f, 0.f,
+              ry);
+      if (i == 2)
+        addPart(items, &cube, {hp.x, 1.4f, hp.z}, {0.6f, 0.7f, 0.55f}, 0xFFFF7A2Cu, 0.5f, 0.f, 0.9f,
+                ry, 0.f, 0.f, false);
+    }
+    // Voitures garees dont une en feu, et une voiture qui circule.
+    addCar(items, {-6.8f, 0.f, 6.4f}, 0.5f, 0xFF8C1A16u, true, tr);
+    addCar(items, {6.9f, 0.f, -5.2f}, -0.8f, 0xFF394D5Eu, false, tr);
+    addCar(items, {-6.2f, 0.f, -6.0f}, 2.1f, 0xFF6C6F72u, false, tr);
+    {
+      float ca = tr * 0.42f;
+      addCar(items, {std::cos(ca) * 6.1f, 0.f, std::sin(ca) * 6.1f}, -ca + 1.5708f, 0xFFB8821Eu,
+             false, tr);
+    }
+    // Deux motos qui tournent en sens inverse avec leur pilote.
+    for (int i = 0; i < 2; ++i) {
+      float ma = tr * (i == 0 ? -0.55f : 0.48f) + float(i) * 3.1f;
+      Vec3 mp{std::cos(ma) * 5.15f, 0.f, std::sin(ma) * 5.15f};
+      float yaw = -ma + (i == 0 ? 1.5708f : -1.5708f);
+      addPart(items, &slabMesh, {mp.x, 0.58f, mp.z}, {0.34f, 0.32f, 1.5f}, 0xFF20242Au, 0.4f, 0.5f,
+              0.f, yaw);
+      addPart(items, &wheelMesh, {mp.x, 0.32f, mp.z}, {0.7f, 0.7f, 0.7f}, 0xFF111317u, 0.9f, 0.05f,
+              0.f, yaw, 0.f, 1.5708f);
+      addPart(items, &slabMesh, {mp.x, 0.92f, mp.z}, {0.3f, 0.42f, 0.3f}, 0xFF9A7B5Cu, 0.7f, 0.02f,
+              0.f, yaw);
+      addPart(items, &headMesh, {mp.x, 1.32f, mp.z}, {0.8f, 0.8f, 0.8f}, 0xFFD8A886u, 0.7f, 0.f,
+              0.f, yaw);
+    }
+    // Personnages qui se battent, policiers qui frappent des ivrognes.
+    for (int i = 0; i < 2; ++i) {
+      float bx = -2.3f + float(i) * 1.35f;
+      float arm = std::sin(tr * 8.5f + float(i) * 3.1416f) * 0.9f;
+      addPerson(items, {bx, 0.f, 2.9f}, i == 0 ? 1.5708f : -1.5708f,
+                i == 0 ? 0xFF2E5F8Au : 0xFF8A2E2Eu, arm, 0.f);
+    }
+    for (int i = 0; i < 2; ++i) {
+      float bx = 2.4f + float(i) * 1.35f;
+      bool cop = i == 0;
+      float swing = cop ? std::sin(tr * 7.2f) * 1.15f : std::sin(tr * 3.7f + 1.f) * 0.35f;
+      float stagger = cop ? 0.f : 0.06f + 0.04f * std::sin(tr * 4.1f);
+      addPerson(items, {bx, 0.f, 2.6f}, cop ? 1.5708f : -1.5708f,
+                cop ? 0xFF1F3552u : 0xFF6B5A3Cu, swing, stagger);
+      if (cop) {
+        float bx2 = bx + 0.32f + std::cos(swing) * 0.28f;
+        addPart(items, &limbMesh, {bx2, 1.05f + std::sin(swing) * 0.18f, 2.6f}, {0.7f, 2.6f, 0.7f},
+                0xFF14161Au, 0.6f, 0.2f, 0.f, 0.f, swing);
+      }
+    }
+
     // Colonnade ruinee en arriere-plan, fondue dans le brouillard.
     for (int i = 0; i < 10; ++i) {
       float a = 0.3141593f + 6.2831853f * float(i) / 10.f;
@@ -727,7 +887,7 @@ struct Native3DDemo {
     std::snprintf(info3, sizeof info3, "ZONES %d  GELEES %d  CHARGEMENTS %d  FPS %.0f",
                   zones.activeZones(), zones.frozenZones(), zones.loads, double(g.fps()));
     g.text(20, 134, info3, pyx::rgb(186, 196, 206), 2);
-    g.text(20, 504, "JOYSTICK : CAMERA   A : IMPULSION   B : GELER",
+    g.text(20, 504, "ZONE DE TEST : VILLE EN RUINE, TRAFIC, FEU, BAGARRES",
            pyx::rgb(226, 232, 238), 2);
   }
 };

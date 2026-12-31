@@ -25,11 +25,11 @@ namespace gpx3 {
 namespace lisiere {
 constexpr const char* kTitre = "LISIERE NOIRE";
 constexpr const char* kSousTitre = "LES VEILLEURS DE NOIRVEINE";
-constexpr const char* kAuteur = "Alex de Virtix Studio Coding (alex/deepseek)";
+constexpr const char* kAuteur = "Virtix Studio Coding";
 constexpr int kMissions = 5;
 }  // namespace lisiere
 
-enum class AventurePhase { Title, Help, Intro, Play, Pause, Inventory, Dead, Victory };
+enum class AventurePhase { Title, Help, Fiche, Intro, Play, Pause, Inventory, Dead, Victory };
 enum class AventureMission { Purify, Hunt, Reach, Harvest };
 enum class AventureItem {
   Amber = 0, MoonBerry, DarkBark, EmberShard, WatcherAxe, MossArmor, SapBlade, Count
@@ -424,12 +424,18 @@ class Aventure3D {
  public:
   static const Btn* titleButtons(int& n) {
     static const Btn b[] = {
-        {{62, 246, 318, 42}, "NOUVELLE PARTIE", true},
-        {{62, 296, 318, 38}, "CINEMATIQUE", false},
-        {{62, 342, 318, 38}, "COMMANDES", false},
-        {{62, 388, 318, 38}, "QUITTER", false},
+        {{62, 236, 318, 40}, "NOUVELLE PARTIE", true},
+        {{62, 282, 318, 34}, "CINEMATIQUE", false},
+        {{62, 322, 318, 34}, "COMMANDES", false},
+        {{62, 362, 318, 34}, "FICHE DU JEU", false},
+        {{62, 402, 318, 34}, "QUITTER", false},
     };
-    n = 4;
+    n = 5;
+    return b;
+  }
+  static const Btn* ficheButtons(int& n) {
+    static const Btn b[] = {{{398, 424, 164, 38}, "RETOUR", true}};
+    n = 1;
     return b;
   }
   static const Btn* pauseButtons(int& n) {
@@ -923,6 +929,9 @@ class Aventure3D {
             } else if (i == 2) {
               phase = AventurePhase::Help;
               audio.play(AudioCue::Click, 0.6f);
+            } else if (i == 3) {
+              phase = AventurePhase::Fiche;
+              audio.play(AudioCue::Click, 0.6f);
             } else {
               audio.play(AudioCue::Back, 0.7f);
               exitReq = true;
@@ -932,9 +941,10 @@ class Aventure3D {
         }
         break;
       }
-      case AventurePhase::Help: {
+      case AventurePhase::Help:
+      case AventurePhase::Fiche: {
         int n = 0;
-        const Btn* b = helpButtons(n);
+        const Btn* b = (phase == AventurePhase::Fiche) ? ficheButtons(n) : helpButtons(n);
         if (g.pressed(pyx::Key::Escape) || g.pressed(pyx::Key::Enter) ||
             (b[0].r.has(g.mouseX(), g.mouseY()) && g.click())) {
           phase = AventurePhase::Title;
@@ -1652,7 +1662,8 @@ class Aventure3D {
     }
     if (inLen < 0.12f) ax = ay = 0.f;
     float fwdX = std::sin(camYaw), fwdZ = std::cos(camYaw);
-    float rgtX = std::cos(camYaw), rgtZ = -std::sin(camYaw);
+    // Droite ecran = cross(avant, haut) pour la camera placee derriere le joueur.
+    float rgtX = -std::cos(camYaw), rgtZ = std::sin(camYaw);
     float mx = fwdX * (-ay) + rgtX * ax;
     float mz = fwdZ * (-ay) + rgtZ * ax;
     float ml = std::sqrt(mx * mx + mz * mz);
@@ -2345,7 +2356,8 @@ class Aventure3D {
     const float tr = prevT + (t - prevT) * alpha;
     if (phase == AventurePhase::Intro) {
       computeCineCamera(prevCineTime + (cineTime - prevCineTime) * alpha);
-    } else if (phase == AventurePhase::Title || phase == AventurePhase::Help) {
+    } else if (phase == AventurePhase::Title || phase == AventurePhase::Help ||
+               phase == AventurePhase::Fiche) {
       computeTitleCamera(tr);
     } else {
       setupCamera(alpha);
@@ -2826,6 +2838,40 @@ class Aventure3D {
            sh ? lisiere_ui::accent : lisiere_ui::text, 2);
   }
 
+  void drawFiche(pyx::Pyxora& g) {
+    pyx::Canvas& cv = *g.canvas();
+    const int W = cv.w(), H = cv.h();
+    cv.rect(0, 0, W, H, pyx::rgb(5, 7, 9, 200));
+    float px = 150.f, py = 38.f, pw = 660.f, ph = 462.f;
+    drawPanel(cv, px, py, pw, ph, pyx::rgb(16, 19, 22, 246));
+    cv.rect(int(px + 28.f), int(py), 130, 3, lisiere_ui::accent);
+    g.text(px + 28.f, py + 18.f, "FICHE DU JEU", lisiere_ui::text, 4);
+    g.text(px + pw - g.textWidth("GPX3D  V1.0", 2) - 28.f, py + 30.f, "GPX3D  V1.0",
+           lisiere_ui::dim, 2);
+    cv.rect(int(px + 28.f), int(py + 58.f), int(pw - 56.f), 1, lisiere_ui::line);
+    g.text(px + 28.f, py + 72.f, lisiere::kTitre, lisiere_ui::accent, 3);
+    g.text(px + 28.f, py + 104.f, lisiere::kSousTitre, lisiere_ui::dim, 2);
+    g.text(px + 28.f, py + 138.f, "AUTEUR", lisiere_ui::dim, 2);
+    g.text(px + 150.f, py + 136.f, lisiere::kAuteur, lisiere_ui::accent, 3);
+    g.text(px + 28.f, py + 172.f, "GENRE", lisiere_ui::dim, 2);
+    g.text(px + 150.f, py + 172.f, "AVENTURE ACTION 3D", lisiere_ui::text, 2);
+    g.text(px + 28.f, py + 196.f, "MOTEUR", lisiere_ui::dim, 2);
+    g.text(px + 150.f, py + 196.f, "GPX3D NATIF  VULKAN / GLES / LOGICIEL", lisiere_ui::text, 2);
+    g.text(px + 28.f, py + 220.f, "RENDU", lisiere_ui::dim, 2);
+    g.text(px + 150.f, py + 220.f, "PBR, OMBRES, BLOOM, FXAA, ETALONNAGE", lisiere_ui::text, 2);
+    g.text(px + 28.f, py + 254.f, "DESCRIPTION", lisiere_ui::text, 3);
+    cv.rect(int(px + 28.f), int(py + 280.f), 44, 2, lisiere_ui::accent);
+    drawWrapped(g, px + 28.f, py + 294.f,
+                "Explorez la foret de Noirveine, remplissez cinq missions, combattez les "
+                "veilleurs corrompus, gerez votre inventaire et ramenez l'ambre a l'autel. "
+                "Foret, ennemis et objectifs generes par procede, cinematique d'intro.",
+                pw - 56.f, lisiere_ui::text, 2, 4, 20.f);
+    g.text(px + 28.f, py + 392.f, "MODE DE JEU : SOLO  -  SAUVEGARDE : AUCUNE", lisiere_ui::dim, 2);
+    int n = 0;
+    const Btn* b = ficheButtons(n);
+    for (int i = 0; i < n; ++i) drawButton(g, b[i], b[i].r.has(g.mouseX(), g.mouseY()));
+  }
+
   void drawPause(pyx::Pyxora& g) {
     pyx::Canvas& cv = *g.canvas();
     const int W = cv.w(), H = cv.h();
@@ -3028,6 +3074,9 @@ class Aventure3D {
         break;
       case AventurePhase::Help:
         drawHelp(g);
+        break;
+      case AventurePhase::Fiche:
+        drawFiche(g);
         break;
       case AventurePhase::Intro:
         drawIntro(g);

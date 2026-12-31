@@ -93,3 +93,13 @@ add_executable(test_gpxg_v3 tests/test_gpxg_v3.cpp)
 target_include_directories(test_gpxg_v3 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(test_gpxg_v3 PRIVATE -Wall -Wextra)
 add_test(NAME gpxg_v3 COMMAND test_gpxg_v3)
+
+add_executable(test_shooter3d tests/test_shooter3d.cpp)
+target_include_directories(test_shooter3d PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_shooter3d PRIVATE -Wall -Wextra)
+add_test(NAME shooter3d COMMAND test_shooter3d)
+
+add_executable(test_telemetry tests/test_telemetry.cpp)
+target_include_directories(test_telemetry PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_options(test_telemetry PRIVATE -Wall -Wextra)
+add_test(NAME telemetry COMMAND test_telemetry)

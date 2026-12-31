@@ -81,6 +81,7 @@ int main() {
   step(1);  // amorce la boucle Pyxora (entree clavier/souris)
   CHECK(av.inited);
   CHECK(av.phase == gpx3::AventurePhase::Title);
+  CHECK(std::string(gpx3::lisiere::kAuteur) == "Virtix Studio Coding");
   CHECK(av.trees.size() >= 55);
   CHECK(av.rocks.size() >= 8);
   CHECK(av.bushes.size() >= 8);
@@ -419,6 +420,20 @@ int main() {
     int bn = 0;
     const gpx3d::Aventure3D::Btn* tb = gpx3d::Aventure3D::titleButtons(bn);
     clickAt(tb[3].r.x + tb[3].r.w * 0.5f, tb[3].r.y + tb[3].r.h * 0.5f);
+  }
+  CHECK(t.phase == gpx3::AventurePhase::Fiche);
+  t.render(g, st, 0.5f);
+  CHECK(nonUniform() > 200);
+  {
+    int bn = 0;
+    const gpx3d::Aventure3D::Btn* fb = gpx3d::Aventure3D::ficheButtons(bn);
+    clickAt(fb[0].r.x + fb[0].r.w * 0.5f, fb[0].r.y + fb[0].r.h * 0.5f);
+  }
+  CHECK(t.phase == gpx3::AventurePhase::Title);
+  {
+    int bn = 0;
+    const gpx3d::Aventure3D::Btn* tb = gpx3d::Aventure3D::titleButtons(bn);
+    clickAt(tb[4].r.x + tb[4].r.w * 0.5f, tb[4].r.y + tb[4].r.h * 0.5f);
   }
   CHECK(t.consumeExit());
   CHECK(!t.consumeExit());

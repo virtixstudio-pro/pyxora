@@ -379,6 +379,11 @@ class VulkanRenderer {
     pendingBloomOn_ = doBloom && bloomResult_ != nullptr;
     pendingBloomStrength_ = ren.bloomStrength;
     pendingFxaa_ = ren.fxaa;
+    pendingContrast_ = ren.contrast;
+    pendingSaturation_ = ren.saturation;
+    pendingVignette_ = ren.vignette;
+    pendingGrain_ = ren.grain;
+    pendingSeed_ = float(ren.gradeSeed % 1000u) * 0.137f;
     return true;
   }
 
@@ -425,10 +430,12 @@ class VulkanRenderer {
     }
     vk_.vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, layoutPost_, 0, 1, &set,
                                 0, nullptr);
-    float push[8] = {pendingBloomOn_ ? 1.f : 0.f, pendingBloomStrength_,
-                     pendingFxaa_ ? 1.f : 0.f, hudOn ? 1.f : 0.f,
-                     1.f / float(rw_), 1.f / float(rh_), 1.f / float(outW),
-                     1.f / float(outH)};
+    float push[16] = {pendingBloomOn_ ? 1.f : 0.f, pendingBloomStrength_,
+                      pendingFxaa_ ? 1.f : 0.f, hudOn ? 1.f : 0.f,
+                      1.f / float(rw_), 1.f / float(rh_), 1.f / float(outW),
+                      1.f / float(outH),
+                      pendingContrast_, pendingSaturation_, pendingVignette_, pendingGrain_,
+                      pendingSeed_, 0.f, 0.f, 0.f};
     vk_.vkCmdPushConstants(cmd_, layoutPost_, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, push);
     vk_.vkCmdDraw(cmd_, 3, 1, 0, 0);
     vk_.vkCmdEndRenderPass(cmd_);
@@ -946,7 +953,7 @@ class VulkanRenderer {
     if (vk_.vkCreatePipelineLayout(dev_, &pl, nullptr, &layoutMaterial_) != VK_SUCCESS)
       return false;
 
-    pr.size = 32;
+    pr.size = 64;
     pr.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     pl.setLayoutCount = 1;
     pl.pSetLayouts = &postSetLayout_;
@@ -1746,6 +1753,8 @@ class VulkanRenderer {
   bool pendingBloomOn_ = false;
   float pendingBloomStrength_ = 0.f;
   bool pendingFxaa_ = false;
+  float pendingContrast_ = 1.f, pendingSaturation_ = 1.f;
+  float pendingVignette_ = 0.f, pendingGrain_ = 0.f, pendingSeed_ = 0.f;
   VkImageRes* bloomResult_ = nullptr;
   VkDeviceSize zeroOffset_ = 0;
 };

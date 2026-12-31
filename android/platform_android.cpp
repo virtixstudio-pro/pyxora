@@ -17,6 +17,7 @@ static JNIEnv* g_env; static jobject g_obj;
 static jmethodID g_setup, g_frame, g_setVol, g_readFile, g_writeFile, g_playSound, g_exportFile, g_openImport;
 static jmethodID g_configureDisplay, g_setAudioRoute;
 static jmethodID g_gpuBegin, g_gpuEnd, g_gpuEpoch;
+static jmethodID g_getDeviceStats;
 static std::string g_dataDir;
 static jobject g_frameRef;
 static void* g_framePtr;
@@ -179,6 +180,35 @@ class AndroidPlatform : public Platform {
     g_env->CallVoidMethod(g_obj, g_playSound, arr, (jint)s.rate, (jint)s.channels, (jfloat)volume);
     g_env->DeleteLocalRef(arr);
   }
+  DeviceStats deviceStats() const override {
+    DeviceStats s = readSysfsTelemetry();
+    if (!g_env || !g_obj || !g_getDeviceStats) return s;
+    jobject arr = g_env->CallObjectMethod(g_obj, g_getDeviceStats);
+    if (g_env->ExceptionCheck()) { g_env->ExceptionClear(); return s; }
+    if (!arr) return s;
+    jfloat* v = g_env->GetFloatArrayElements(static_cast<jfloatArray>(arr), nullptr);
+    if (v) {
+      DeviceStats d;
+      if (v[0] > -40.f && v[0] < 120.f) d.batteryTempC = v[0];
+      if (v[2] >= 0.f && v[2] <= 100.f) d.batteryPct = v[2];
+      d.currentMa = v[3];
+      if (v[4] > 0.5f && v[4] < 30.f) d.voltageV = v[4];
+      if (v[5] > 0.f && v[5] < 200.f) d.powerW = v[5];
+      d.batteryOk = d.batteryPct >= 0.f || d.batteryTempC > -40.f || d.currentMa != 0.f;
+      d.thermalOk = s.thermalOk;
+      if (d.cpuTempC < -40.f) d.cpuTempC = s.cpuTempC;
+      if (d.batteryTempC < -40.f) d.batteryTempC = s.batteryTempC;
+      d.batteryOk = d.batteryOk || s.batteryOk;
+      if (d.batteryPct < 0.f) d.batteryPct = s.batteryPct;
+      if (d.currentMa == 0.f) d.currentMa = s.currentMa;
+      if (d.voltageV < 0.f) d.voltageV = s.voltageV;
+      if (d.powerW < 0.f) d.powerW = s.powerW;
+      g_env->ReleaseFloatArrayElements(static_cast<jfloatArray>(arr), v, JNI_ABORT);
+      s = d;
+    }
+    g_env->DeleteLocalRef(arr);
+    return s;
+  }
   bool requestImport() override {
     if (!g_env || !g_obj || !g_openImport) return false;
     g_importState = 0;
@@ -230,6 +260,7 @@ JNIEXPORT void JNICALL GPX_JNI_FN(nativeRun)(JNIEnv* e, jobject o) {
   g_gpuBegin = optMethod("gpuBegin", "()I");
   g_gpuEnd = optMethod("gpuEnd", "()V");
   g_gpuEpoch = optMethod("gpuEpoch", "()I");
+  g_getDeviceStats = optMethod("getDeviceStats", "()[F");
   jmethodID getVol = e->GetMethodID(k, "getVolCursor", "()Z");
   if (getVol) g_volInit = e->CallBooleanMethod(o, getVol) ? 1 : 0;
   jmethodID getDir = e->GetMethodID(k, "getFilesDirPath", "()Ljava/lang/String;");

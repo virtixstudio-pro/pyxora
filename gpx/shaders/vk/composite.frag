@@ -8,6 +8,8 @@ layout(set = 0, binding = 2) uniform sampler2D uHud;
 layout(push_constant) uniform Pc {
   vec4 p0;
   vec4 p1;
+  vec4 p2;
+  vec4 p3;
 } pc;
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 vec3 sampleScene() {
@@ -33,9 +35,19 @@ vec3 sampleScene() {
   float lB = luma(rgbB);
   return (lB < lMin || lB > lMax) ? rgbA : rgbB;
 }
+float gradeHash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7)) + pc.p3.x) * 43758.5453);
+}
 void main() {
   vec3 c = sampleScene();
   if (pc.p0.x > 0.5) c += texture(uBloom, vUV).rgb * pc.p0.y;
+  c = (c - 0.5) * pc.p2.x + 0.5;
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = vec3(l) + (c - vec3(l)) * pc.p2.y;
+  vec2 q = vUV - 0.5;
+  c *= 1.0 - pc.p2.z * clamp(dot(q, q) * 2.2, 0.0, 1.0);
+  c += (gradeHash(gl_FragCoord.xy) - 0.5) * pc.p2.w;
+  c = clamp(c, 0.0, 1.0);
   if (pc.p0.w > 0.5) {
     // Canvas HUD brut : octets B,G,R,A avec alpha droit.
     vec4 h = texture(uHud, vUV);

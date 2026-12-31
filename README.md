@@ -126,7 +126,8 @@ contact. La sortie ne s'ouvre qu'après toutes les pièces.
 
 ## GPX Game : émulateur GPX
 `gpxgame.cpp` est l'émulateur (comme PPSSPP pour la PSP). Son accueil propose
-`CHARGER UN JEU`, `CONTINUER`, `JEU DEMO`, `PARAMETRES` et `VIDEO DEMO`. Le bouton
+`ZONE ROUGE 3D`, `LISIERE NOIRE 3D`, `CHARGER UN JEU`, `CONTINUER`, `JEU DEMO`,
+`SCENE 3D GPX`, `TEST DE PERFORMANCE`, `VIDEO DEMO` et `PARAMETRES`. Le bouton
 `CHARGER UN JEU` ouvre le sélecteur de fichiers Android et accepte :
 
 - un jeu GPXG brut (`.gpxg`, `.pgx`, `.xv` ou toute extension, seuls les 4 premiers
@@ -135,6 +136,23 @@ contact. La sortie ne s'ouvre qu'après toutes les pièces.
   donnant la taille du jeu GPXG, puis le jeu GPXG complet ;
 - un `.zip` (méthode stockée 0 ou deflate 8) contenant un `.xv`, un `.pgx`/`.gpxg`
   ou un GPXG brut ; le premier jeu exploitable est lance.
+
+### Jeux 3D natifs et test de performance
+
+- `ZONE ROUGE 3D` (`gpx/shooter3d.hpp`) : shooter top-down 3D natif, vagues d'ennemis,
+  esquive, rechargement, pickups, combo, record sauvegarde, rendu Vulkan/GLES/logiciel,
+  fiche du jeu avec l'auteur `Virtix Studio Coding`.
+- `LISIERE NOIRE 3D` (`gpx/aventure.hpp`) : aventure 3D native, forêt procédurale,
+  missions, inventaire, combat, cinématique d'intro, fiche du jeu.
+- `SCENE 3D GPX` (`gpx/demo3d.hpp`) : scène de test de performance, ville en ruine
+  procédurale avec maisons, arbres, voitures, motos, piétons qui se battent,
+  policiers et ivrognes, feux et fumée, poussière et audio synthétisé.
+- `TEST DE PERFORMANCE` : panneau de mesures en direct (FPS instantané, min, moyenne,
+  max, temps image, temps de présentation, triangles, appels, résolution, backend),
+  batterie et températures réelles lues par JNI (`BatteryManager`) et `sysfs`
+  (`/sys/class/power_supply`, `/sys/class/thermal`), avec « N/D » si le capteur
+  n'existe pas. La vidéo GPXV de démonstration est affichée en aperçu en haut à droite.
+- Le bouton `VIDEO DEMO` ouvre la même section de test et charge la vidéo GPXV.
 
 ### Signature d'un jeu GPXG (petit-boutiste)
 
@@ -298,6 +316,8 @@ Exemples complets :
 - L'APK Android et l'APK de jeu exporté n'ont pas encore été validés sur un téléphone physique
 - L'émulateur GPX a été validé sans fenêtre (VM, ZIP, XVG1, GPXV, rendu, réglages, captures, jeu OPERATION AURORE) mais pas sur un téléphone physique pour l'import Android et le tactile ; le conteneur `.xv` (`XVG1`) est une définition propre à ce dépôt, aucun format `.xv` ou `.pgx` externe n'existait localement
 - Le bit 8 des entrées correspond à « bas » sur le joystick de l'émulateur et à Échap dans la VM GPX d'origine ; les jeux qui testent ce bit comme « quitter » doivent en tenir compte. Les bits étendus 64 à 4096 sont documentés dans `readme_format_gpx.md`
+- Les jeux 3D natifs (`ZONE ROUGE 3D`, `LISIERE NOIRE 3D`, `SCENE 3D GPX`) sont compilés dans l'APK hôte ; les formats GPXG/XVG1 contiennent du bytecode VM MIPS/GPXC et ne savent pas embarquer de rendu 3D natif. Leur conversion en `.gpxg` ou `.xv` demande une architecture dédiée (non réalisée). BRUTAL FIGHTER et COC: City of Criminal ne sont pas encore commencés.
+- Les mesures de batterie, température et courant dépendent des capteurs exposés par le téléphone ; elles n'ont pas été validées sur un appareil physique, seulement par test sysfs hors téléphone.
 - Le rendu ImGui est logiciel (police vectorielle DejaVu Sans Condensed embarquée dans `pyxora_font.hpp`) sans backend GPU
 - Les liens X11 et les tests fenêtrés n'ont pas pu être reconstruits localement (en-têtes `X11/XKblib.h` absents sous proot) ; les captures d'interface ont été vérifiées hors X11
 

@@ -57,6 +57,8 @@ int main() {
   CHECK(diff > 200);
   CHECK(canvas.get(20, 20) != 0u);
   CHECK(demo.zones.zones.size() == 3);
+  // Scene de test : ville en ruine, arbres, vehicules, pietons et feux.
+  CHECK(demo.items.size() >= 100);
 
   // Le bouton B gele la zone la plus proche ; le gel progresse avec le temps.
   in.cur[int(pyx::Key::X)] = true;

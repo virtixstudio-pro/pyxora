@@ -878,6 +878,112 @@ inline std::vector<uint8_t> readBytes(const std::string& path) {
 }
 
 // ------------------------------------------------ interfaces bas niveau
+// Mesures materielle reelles (batterie, temperature) exposees par la plateforme.
+struct DeviceStats {
+  float batteryTempC = -1.f;
+  float cpuTempC = -1.f;
+  float batteryPct = -1.f;
+  float currentMa = 0.f;
+  float voltageV = -1.f;
+  float powerW = -1.f;
+  bool batteryOk = false;
+  bool thermalOk = false;
+};
+
+inline bool sysReadNumber(const std::string& path, double& out) {
+  FILE* f = std::fopen(path.c_str(), "r");
+  if (!f) return false;
+  char buf[128];
+  bool ok = std::fgetc(f) != EOF;
+  if (ok) {
+    std::rewind(f);
+    ok = std::fgets(buf, sizeof buf, f) != nullptr;
+  }
+  std::fclose(f);
+  if (!ok) return false;
+  char* end = nullptr;
+  double v = std::strtod(buf, &end);
+  if (end == buf) return false;
+  out = v;
+  return true;
+}
+
+// Lecture sysfs (Linux / Android) : dossier racine configurable pour les tests.
+inline DeviceStats readSysfsTelemetry(const std::string& root = "/sys") {
+  DeviceStats s;
+  const char* bases[] = {"/class/power_supply/battery", "/class/power_supply/Battery",
+                         "/class/power_supply/bms"};
+  std::string base;
+  for (const char* b : bases) {
+    double v = 0;
+    if (sysReadNumber(root + b + "/temp", v) || sysReadNumber(root + b + "/capacity", v) ||
+        sysReadNumber(root + b + "/voltage_now", v)) {
+      base = root + b;
+      break;
+    }
+  }
+  if (!base.empty()) {
+    double v = 0;
+    if (sysReadNumber(base + "/temp", v)) {
+      if (std::fabs(v) > 1000.0) v /= 1000.0;
+      else if (std::fabs(v) > 200.0) v /= 10.0;
+      if (v > -40.0 && v < 120.0) s.batteryTempC = float(v);
+    }
+    if (sysReadNumber(base + "/capacity", v) && v >= 0.0 && v <= 100.0)
+      s.batteryPct = float(v);
+    double cur = 0, volt = 0, pwr = 0;
+    bool hasCur = sysReadNumber(base + "/current_now", cur);
+    bool hasVolt = sysReadNumber(base + "/voltage_now", volt);
+    bool hasPwr = sysReadNumber(base + "/power_now", pwr);
+    if (hasCur) {
+      if (std::fabs(cur) > 1e5) cur /= 1000.0;  // uA -> mA
+      s.currentMa = float(cur);
+    }
+    if (hasVolt) {
+      if (volt > 100.0) volt /= 1000.0;  // mV -> V (ou uV -> mV puis V)
+      if (volt > 100.0) volt /= 1000.0;
+      if (volt > 0.5 && volt < 30.0) s.voltageV = float(volt);
+    }
+    if (hasPwr) {
+      if (std::fabs(pwr) > 1e5) pwr /= 1e6;  // uW -> W
+      if (std::fabs(pwr) < 200.0) s.powerW = float(std::fabs(pwr));
+    }
+    if (s.powerW < 0.f && hasCur && s.voltageV > 0.f)
+      s.powerW = std::fabs(s.currentMa) * s.voltageV * 0.001f;
+    s.batteryOk = s.batteryPct >= 0.f || s.batteryTempC > -40.f || hasCur || hasVolt;
+  }
+  double bestCpu = -1e9, bestAny = -1e9;
+  for (int i = 0; i < 24; ++i) {
+    std::string zdir = root + "/class/thermal/thermal_zone" + std::to_string(i);
+    double v = 0;
+    if (!sysReadNumber(zdir + "/temp", v)) continue;
+    if (std::fabs(v) > 1000.0) v /= 1000.0;
+    else if (std::fabs(v) > 200.0) v /= 10.0;
+    if (v < -40.0 || v > 150.0) continue;
+    bestAny = std::max(bestAny, v);
+    std::string tp;
+    FILE* f = std::fopen((zdir + "/type").c_str(), "r");
+    if (f) {
+      char buf[64];
+      if (std::fgets(buf, sizeof buf, f)) tp = buf;
+      std::fclose(f);
+    }
+    for (char& ch : tp) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    if (tp.find("cpu") != std::string::npos || tp.find("soc") != std::string::npos ||
+        tp.find("tsens") != std::string::npos || tp.find("ap") != std::string::npos ||
+        tp.find("cluster") != std::string::npos)
+      bestCpu = std::max(bestCpu, v);
+  }
+  if (bestCpu > -100.0) {
+    s.cpuTempC = float(bestCpu);
+    s.thermalOk = true;
+  } else if (bestAny > -100.0) {
+    s.cpuTempC = float(bestAny);
+    s.thermalOk = true;
+  }
+  return s;
+}
+
 class Platform {  // à implémenter par OS (voir platform_x11.cpp)
  public:
   virtual ~Platform() = default;
@@ -924,6 +1030,8 @@ class Platform {  // à implémenter par OS (voir platform_x11.cpp)
   virtual bool requestImport() { return false; }
   // 0 = en attente, 1 = texte pret, -1 = annule ou erreur.
   virtual int pollImport(std::string& text) { (void)text; return 0; }
+  // Batterie et temperature : implementation specifique si disponible.
+  virtual DeviceStats deviceStats() const { return readSysfsTelemetry(); }
   static std::unique_ptr<Platform> create(const char* title, int w, int h);
  protected:
   int maxFps_ = 60;
@@ -1131,6 +1239,19 @@ class Pyxora : public Game {
   float fps() const { return realFps_; }
   float frameMs() const { return realFrameMs_; }
   float presentMs() const { return realPresentMs_; }
+  DeviceStats deviceStats() const {
+    DeviceStats d = plat_ ? plat_->deviceStats() : DeviceStats();
+    DeviceStats fs = readSysfsTelemetry();
+    if (d.batteryTempC < -40.f) d.batteryTempC = fs.batteryTempC;
+    if (d.cpuTempC < -40.f) d.cpuTempC = fs.cpuTempC;
+    if (d.batteryPct < 0.f) d.batteryPct = fs.batteryPct;
+    if (d.currentMa == 0.f) d.currentMa = fs.currentMa;
+    if (d.voltageV < 0.f) d.voltageV = fs.voltageV;
+    if (d.powerW < 0.f) d.powerW = fs.powerW;
+    d.batteryOk = d.batteryOk || fs.batteryOk;
+    d.thermalOk = d.thermalOk || fs.thermalOk;
+    return d;
+  }
   void setFramePolicy(int maxFps, bool vsync) {
     if (plat_) plat_->configureDisplay(std::clamp(maxFps, 0, 240), vsync);
   }

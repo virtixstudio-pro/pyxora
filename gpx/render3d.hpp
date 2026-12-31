@@ -524,6 +524,12 @@ struct Renderer {
   bool fxaa = false;
   bool bloom = false;
   float bloomStrength = 0.35f;
+  // Etalonnage final (neutre par defaut) : contraste, saturation, vignette, grain.
+  float contrast = 1.f;
+  float saturation = 1.f;
+  float vignette = 0.f;
+  float grain = 0.f;
+  uint32_t gradeSeed = 0;
   std::vector<PointLight> pointLights;
   Vec3 cameraPos{0, 0, 0};
   // Tampons reutilises pour le post-traitement (aucune allocation par frame).
@@ -1091,8 +1097,47 @@ struct Renderer {
     }
   }
 
+  void applyGrade() {
+    if (std::fabs(contrast - 1.f) < 1e-4f && std::fabs(saturation - 1.f) < 1e-4f &&
+        vignette <= 1e-4f && grain <= 1e-4f)
+      return;
+    const float inv = 1.f / std::max(1.f, float(std::min(w, h)) * 0.5f);
+    const float cx = float(w - 1) * 0.5f, cy = float(h - 1) * 0.5f;
+    for (int y = 0; y < h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        uint32_t c = color[size_t(y) * w + x];
+        float r = float((c >> 16) & 255) / 255.f;
+        float g = float((c >> 8) & 255) / 255.f;
+        float b = float(c & 255) / 255.f;
+        r = (r - 0.5f) * contrast + 0.5f;
+        g = (g - 0.5f) * contrast + 0.5f;
+        b = (b - 0.5f) * contrast + 0.5f;
+        float l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+        r = l + (r - l) * saturation;
+        g = l + (g - l) * saturation;
+        b = l + (b - l) * saturation;
+        if (vignette > 1e-4f) {
+          float dx = (float(x) - cx) * inv, dy = (float(y) - cy) * inv;
+          float d = dx * dx + dy * dy;
+          float v = 1.f - vignette * std::clamp(d * 0.55f, 0.f, 1.f);
+          r *= v; g *= v; b *= v;
+        }
+        if (grain > 1e-4f) {
+          uint32_t hsh = uint32_t(x) * 374761393u + uint32_t(y) * 668265263u +
+                         gradeSeed * 1442695041u;
+          hsh = (hsh ^ (hsh >> 13)) * 1274126177u;
+          float n = float((hsh ^ (hsh >> 16)) & 0xFFFFu) / 65535.f - 0.5f;
+          r += n * grain; g += n * grain; b += n * grain;
+        }
+        auto q = [](float v) { return uint32_t(std::clamp(v, 0.f, 1.f) * 255.f + 0.5f); };
+        color[size_t(y) * w + x] = 0xFF000000u | (q(r) << 16) | (q(g) << 8) | q(b);
+      }
+    }
+  }
+
   void postProcess() {
     if (bloom) applyBloom();
+    applyGrade();
     if (fxaa) applyFxaa();
   }
 

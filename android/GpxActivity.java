@@ -3,6 +3,7 @@ package com.virtix.gpxgame;
 import android.app.Activity;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.*;
@@ -15,6 +16,7 @@ import android.opengl.EGLDisplay;
 import android.opengl.EGLSurface;
 import static android.opengl.GLES20.*;
 import android.os.Build;
+import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
@@ -66,6 +68,32 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
         }
       }
       return true; });
+  }
+  // Mesures reelles : temperature batterie (C), niveau (%), courant (mA),
+  // tension (V), puissance (W). -1 si la valeur n'est pas fournie.
+  float[] getDeviceStats() {
+    float[] r = new float[]{-1f, -1f, -1f, 0f, -1f, -1f};
+    try {
+      Intent it = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+      if (it != null) {
+        int temp = it.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+        if (temp > -100 && temp < 1200) r[0] = temp / 10f;
+        int level = it.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+        int scale = it.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+        if (level >= 0 && scale > 0) r[2] = 100f * level / scale;
+        int volt = it.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1);
+        if (volt > 0) r[4] = volt / 1000f;
+      }
+      if (Build.VERSION.SDK_INT >= 21) {
+        BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
+        if (bm != null) {
+          int cur = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+          if (cur != Integer.MIN_VALUE && cur != 0) r[3] = cur / 1000f;
+        }
+      }
+    } catch (Exception ignored) {}
+    if (r[3] != 0f && r[4] > 0f) r[5] = Math.abs(r[3]) * r[4] / 1000f;
+    return r;
   }
   boolean getVolCursor() { return volCursor; }
   void setVolCursor(boolean on) {
