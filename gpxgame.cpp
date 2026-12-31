@@ -16,18 +16,12 @@
 #include <string>
 #include <vector>
 
-#include "gpx/aventure.hpp"
-#include "gpx/shooter3d.hpp"
-#include "gpx/demo3d.hpp"
 #include "gpx/library.hpp"
 #include "gpx/runtime.hpp"
 #include "gpx/save.hpp"
-#include "gpx_demo.hpp"
-#include "gpxv_demo.hpp"
 #include "pyxora_gpx.hpp"
 #include "pyxora_settings.hpp"
 #include "pyxora_ui.hpp"
-#include "race3d.hpp"
 
 using namespace pyx;
 
@@ -557,26 +551,6 @@ int main() {
   };
   SaveView saveViews[7];
   float autoSaveT = 0.f;
-  gpx3d::Native3DDemo demo3d;
-  gpx3d::Aventure3D aventure;
-  gpx3d::Shooter3D shooter;
-  bool inRace = false, inAventure = false, inShooter = false;
-  // Section test de performance : video GPXV en apercu et mesures reelles.
-  bool showPerf = false, perfVideoReady = false;
-  gpx::VideoGpx perfVideo;
-  float perfSessionT = 0.f, perfSumFps = 0.f, perfMinFps = 0.f, perfMaxFps = 0.f;
-  float perfUsedMah = 0.f, perfStartPct = -1.f, perfPollT = 0.f;
-  int perfSamples = 0;
-  pyx::DeviceStats perfDev;
-  auto resetPerf = [&]() {
-    perfSessionT = 0.f;
-    perfSumFps = perfMinFps = perfMaxFps = 0.f;
-    perfUsedMah = 0.f;
-    perfStartPct = -1.f;
-    perfPollT = 0.f;
-    perfSamples = 0;
-    perfDev = pyx::DeviceStats();
-  };
   float statusT = 0;
   std::string status;
   auto setStatus = [&](const std::string& s, float t = 3.f) {
@@ -771,45 +745,6 @@ int main() {
   float settingsSaveT = 0.f;
   settings.apply(g);
 
-  auto set3DRender = [&]() {
-    g.setRenderFrame([&](Pyxora& gg, float alpha) {
-      if (inShooter) shooter.render(gg, settings, alpha);
-      else if (inAventure) aventure.render(gg, settings, alpha);
-      else if (inRace) demo3d.render(gg, settings, alpha);
-    });
-  };
-  auto enterRace = [&]() {
-    inAventure = false;
-    inShooter = false;
-    inRace = true;
-    resetPerf();
-    showPerf = true;
-    if (!demo3d.inited) demo3d.init();
-    g.touchPad(true);
-    g.touchControls(false);
-    set3DRender();
-  };
-  auto enterAventure = [&]() {
-    inRace = false;
-    inShooter = false;
-    inAventure = true;
-    if (!aventure.inited) aventure.init();
-    aventure.openTitle();
-    g.touchPad(true);
-    g.touchControls(false);
-    set3DRender();
-  };
-  auto enterShooter = [&]() {
-    inRace = false;
-    inAventure = false;
-    inShooter = true;
-    if (!shooter.inited) shooter.init();
-    shooter.openTitle();
-    g.touchPad(true);
-    g.touchControls(false);
-    set3DRender();
-  };
-
   int rc = g.run([&](Pyxora& g) {
     const float dt = g.dt();
     if (settingsDirty) {
@@ -823,165 +758,11 @@ int main() {
     if (statusT > 0) statusT -= dt;
     pollImport();
 
-    // Mesures reelles de la section performance (jeu 3D ou apercu video).
-    if (showPerf) {
-      perfSessionT += dt;
-      perfPollT -= dt;
-      if (perfPollT <= 0.f) {
-        perfDev = g.deviceStats();
-        perfPollT = 0.5f;
-        if (perfStartPct < 0.f && perfDev.batteryPct >= 0.f) perfStartPct = perfDev.batteryPct;
-      }
-      if (perfDev.powerW > 0.f && perfDev.voltageV > 0.5f)
-        perfUsedMah += (perfDev.powerW / perfDev.voltageV) * 1000.f * dt / 3600.f;
-      float fps = g.fps();
-      if (fps > 0.5f) {
-        if (perfSamples == 0 || fps < perfMinFps) perfMinFps = fps;
-        if (fps > perfMaxFps) perfMaxFps = fps;
-        perfSumFps += fps;
-        ++perfSamples;
-      }
-      if (!inRace) {
-        if (!perfVideoReady) {
-          std::string why;
-          perfVideoReady = perfVideo.loadBytes(gpxvDemoVideo(), &why);
-          perfVideo.loop = true;
-        }
-        if (perfVideoReady) perfVideo.update(dt);
-      }
-    }
-
-    // ZONE ROUGE 3D : shooter top-down natif, rendu a la cadence d'affichage.
-    if (inShooter) {
-      shooter.update(g, dt, settings);
-      if (!shooter.consumeExit()) return;
-      inShooter = false;
-      g.clearRenderFrame();
-      g.touchPad(false);
-      g.touchControls(false);
-      setStatus("RETOUR A L'ACCUEIL", 2.f);
-    }
-
-    // LISIERE NOIRE : aventure 3D native, rendu a la cadence d'affichage.
-    if (inAventure) {
-      aventure.update(g, dt, settings);
-      if (!aventure.consumeExit()) return;
-      inAventure = false;
-      g.clearRenderFrame();
-      g.touchPad(false);
-      g.touchControls(false);
-      setStatus("RETOUR A L'ACCUEIL", 2.f);
-    }
-
-    // Mode 3D natif : simulation a 60 Hz, rendu a la cadence d'affichage.
-    if (inRace) {
-      demo3d.update(g, dt, settings);
-      if (!demo3d.consumeExit()) return;
-      inRace = false;
-      g.clearRenderFrame();
-      g.touchPad(false);
-      g.touchControls(false);
-      setStatus("RETOUR A L'ACCUEIL", 2.f);
-    }
-
     g.clear(ui::bg);
     const bool overlay = showSettings || showSaves || detailOpen;
     bool testSound = false, settingsChanged = false, closeSettings = false;
 
     if (!loaded) {
-      if (showPerf) {
-        // ------------------------------------------ TEST DE PERFORMANCE
-        drawHomeBackground(g, g.time());
-        Canvas& cv = *g.canvas();
-        cv.rect(0, 0, W, H, rgb(8, 10, 12, 214));
-        uiPanel(g, 24, 24, 552, 492, 238);
-        cv.rect(52, 24, 128, 3, ui::accent);
-        g.text(52, 44, "TEST DE PERFORMANCE", ui::text, 4);
-        g.text(52, 78, "MESURES REELLES DU TELEPHONE  -  VIRTIX STUDIO CODING", ui::dim, 2);
-        cv.rect(52, 102, W - 104, 1, rgb(46, 52, 59, 220));
-        char b[160];
-        auto nd = [](float v, int dec) {
-          if (v < -900.f) return std::string("N/D");
-          char t[32];
-          std::snprintf(t, sizeof t, "%.*f", dec, double(v));
-          return std::string(t);
-        };
-        float fps = g.fps();
-        float avg = perfSamples > 0 ? perfSumFps / float(perfSamples) : 0.f;
-        std::snprintf(b, sizeof b, "FPS  %5.1f     TEMPS IMAGE  %5.2f MS     PRESENTATION  %5.2f MS",
-                      double(fps), double(g.frameMs()), double(g.presentMs()));
-        g.text(52, 118, b, ui::text, 2);
-        std::snprintf(b, sizeof b, "FPS MIN %.1f   MOY %.1f   MAX %.1f   ECHANTILLONS %d",
-                      perfSamples ? double(perfMinFps) : 0.0, double(avg),
-                      double(perfMaxFps), perfSamples);
-        g.text(52, 140, b, ui::dim, 2);
-        cv.rect(52, 168, 496, 1, rgb(40, 46, 52, 220));
-        g.text(52, 180, "BATTERIE", ui::accent, 2);
-        std::snprintf(b, sizeof b, "NIVEAU  %s %%     TENSION  %s V",
-                      nd(perfDev.batteryPct, 0).c_str(), nd(perfDev.voltageV, 2).c_str());
-        g.text(52, 202, b, ui::text, 2);
-        std::snprintf(b, sizeof b, "COURANT  %s mA     PUISSANCE  %s W",
-                      nd(perfDev.currentMa == 0.f ? -1.f : perfDev.currentMa, 0).c_str(),
-                      nd(perfDev.powerW, 2).c_str());
-        g.text(52, 224, b, ui::text, 2);
-        std::snprintf(b, sizeof b, "CONSOMMATION CUMULEE  %.2f mAh     DUREE  %d S",
-                      double(perfUsedMah), int(perfSessionT));
-        g.text(52, 246, b, ui::dim, 2);
-        cv.rect(52, 274, 496, 1, rgb(40, 46, 52, 220));
-        g.text(52, 286, "TEMPERATURES", ui::accent, 2);
-        std::snprintf(b, sizeof b, "BATTERIE  %s C     CPU / SOC  %s C",
-                      nd(perfDev.batteryTempC, 1).c_str(), nd(perfDev.cpuTempC, 1).c_str());
-        g.text(52, 308, b, ui::text, 2);
-        if (!perfDev.batteryOk && !perfDev.thermalOk)
-          g.text(52, 330, "CAPTEURS INDISPONIBLES SUR CET APPAREIL", ui::danger, 2);
-        else if (!perfDev.batteryOk)
-          g.text(52, 330, "BATTERIE NON EXPOSEE PAR LE SYSTEME", ui::dim, 2);
-        else if (!perfDev.thermalOk)
-          g.text(52, 330, "TEMPERATURE CPU NON EXPOSEE PAR LE SYSTEME", ui::dim, 2);
-        const char* backend = demo3d.lastBackend >= 10 ? "VULKAN"
-                              : (demo3d.lastBackend >= 3 ? "GLES3"
-                                                         : (demo3d.lastBackend == 2 ? "GLES2"
-                                                                                    : "LOGICIEL"));
-        std::snprintf(b, sizeof b, "DERNIER RENDU 3D  %s     TRIANGLES %d     APPELS %d",
-                      backend, demo3d.ren.trianglesDrawn, demo3d.ren.drawCalls);
-        g.text(52, 358, b, ui::dim, 2);
-        std::snprintf(b, sizeof b, "RESOLUTION INTERNE  %dx%d     QUALITE %d",
-                      settings.internalRes == 0 ? 640 : (settings.internalRes == 1 ? 960 : 1280),
-                      settings.internalRes == 0 ? 360 : (settings.internalRes == 1 ? 540 : 720),
-                      settings.quality);
-        g.text(52, 380, b, ui::dim, 2);
-        g.text(52, 412, "SCENE 3D GPX : VILLE EN RUINE, TRAFIC, FEU, PERSONNAGES",
-               ui::dim, 2);
-        g.text(52, 434, "LE TEST 3D MESURE LES MEMES CAPTEURS PENDANT LE RENDU",
-               ui::dim, 2);
-
-        // Apercu video GPXV en haut a droite.
-        float vx = float(W) - 356.f, vy = 44.f;
-        cv.roundRectAA(vx, vy, 336.f, 232.f, 4.f, rgb(14, 17, 21, 238));
-        cv.roundRectStrokeAA(vx, vy, 336.f, 232.f, 4.f, 1.f, rgb(58, 64, 70, 240));
-        g.text(vx + 10.f, vy + 8.f, "VIDEO DEMO GPXV", ui::accent, 2);
-        if (perfVideoReady)
-          perfVideo.draw(*g.canvas(), int(vx + 8.f), int(vy + 34.f), 1, settings.smooth,
-                         settings.scanlines);
-        else
-          g.text(vx + 10.f, vy + 60.f, "VIDEO INDISPONIBLE", ui::danger, 2);
-        float bx = float(W) - 356.f;
-        if (flatButton(g, "LANCER LE TEST 3D", bx, 296, 320, 40, true) && !overlay) {
-          resetPerf();
-          enterRace();
-        }
-        if (flatButton(g, "REINITIALISER LES MESURES", bx, 344, 320, 34) && !overlay)
-          resetPerf();
-        if (flatButton(g, "RETOUR", bx, 386, 320, 34) && !overlay) showPerf = false;
-        if (statusT > 0) g.text(52, 472, truncateText(status, 42), ui::accent, 2);
-        if (settings.showFps) {
-          std::snprintf(b, sizeof b, "%d FPS  %.1f MS", int(g.fps() + 0.5f),
-                        double(g.frameMs()));
-          g.text(W - int(g.textWidth(b, 2)) - 12, H - 24, b, ui::dim, 2);
-        }
-        return;
-      }
-
       // ------------------------------------------------------- ACCUEIL
       drawHomeBackground(g, g.time());
       Canvas& cv = *g.canvas();
@@ -989,36 +770,22 @@ int main() {
       cv.rect(356, 0, 1, H, rgb(42, 48, 55, 170));
       g.text(54, 34, "GPX GAME", ui::text, 5);
       cv.rect(56, 94, 76, 3, ui::accent);
-      g.text(56, 108, "JEUX ET VIDEOS GPX  -  VIRTIX STUDIO CODING", ui::dim, 2);
+      g.text(56, 108, "EMULATEUR GPX  -  VIRTIX STUDIO CODING", ui::dim, 2);
 
-      if (flatButton(g, "ZONE ROUGE 3D", 56, 138, 310, 28, true) && !overlay) enterShooter();
-      if (flatButton(g, "LISIERE NOIRE 3D", 56, 171, 310, 28, true) && !overlay) enterAventure();
-      if (flatButton(g, "CHARGER UN JEU", 56, 204, 310, 28) && !overlay) beginImport();
-      if (flatButton(g, "CONTINUER", 56, 237, 310, 28) && !overlay) {
+      if (flatButton(g, "CHARGER UN JEU", 56, 150, 310, 42, true) && !overlay) beginImport();
+      if (flatButton(g, "CONTINUER", 56, 202, 310, 42) && !overlay) {
         if (hasLast) {
           if (loadGame(lastBytes, lastName)) setStatus("DERNIER JEU RELANCE");
         } else {
           setStatus("AUCUN DERNIER JEU", 2.f);
         }
       }
-      if (flatButton(g, "JEU DEMO", 56, 270, 310, 28) && !overlay) {
-        if (loadGame(gpxDemoGame(), "DEMO")) setStatus("DEMO CHARGE");
-      }
-      if (flatButton(g, "SCENE 3D GPX", 56, 303, 310, 28) && !overlay) enterRace();
-      if (flatButton(g, "TEST DE PERFORMANCE", 56, 336, 310, 28) && !overlay) {
-        resetPerf();
-        showPerf = true;
-      }
-      if (flatButton(g, "VIDEO DEMO", 56, 369, 310, 28) && !overlay) {
-        resetPerf();
-        showPerf = true;
-      }
-      if (flatButton(g, "PARAMETRES", 56, 402, 310, 28) && !overlay) {
+      if (flatButton(g, "PARAMETRES", 56, 254, 310, 42) && !overlay) {
         showSettings = true;
         settingsTab = 0;
         settingsSub = 0;
       }
-      if (statusT > 0) g.text(56, 448, truncateText(status, 42), ui::accent, 2);
+      if (statusT > 0) g.text(56, 462, truncateText(status, 42), ui::accent, 2);
 
       // Bibliotheque : panneau translucide sur l'animation de fond.
       cv.roundRectAA(384, 92, 544, 420, 4, rgb(14, 17, 21, 190));

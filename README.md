@@ -4,14 +4,18 @@ Moteur de jeu 2D en C++17, conçu pour être simple à utiliser et portable.
 Un seul en-tête (`pyxora.hpp`), une couche plateforme par système.
 
 Statut : v0.7. Pyxora est le moteur 2D / 2.5D (rendu logiciel, PNG, animations, tilemap,
-caméra, scènes, tactile, sons, sauvegarde, éditeur visuel et onglet 2.5D). Deux
+caméra, scènes, tactile, sons, sauvegarde, éditeur visuel et onglet 2.5D) et fournit
+aussi le moteur 3D `gpx/render3d.hpp` (rendu Vulkan / OpenGL ES / logiciel). Deux
 applications Android distinctes l'utilisent : `Pyxora` (éditeur, `editor.cpp`) et
 `GPX Game` (`com.virtix.gpxgame`, `gpxgame.cpp`), l'émulateur de jeux GPX qui charge
-les fichiers `.xv`, `.zip`, `.pgx`, `.gpxg`, `.gpxv` ou bruts `GPXG`/`GPXV` et les
-exécute en 320x180 avec pad virtuel `A`/`B`/`Z` + joystick et réglages ImGui.
+les fichiers `.xv`, `.zip`, `.pgx`, `.gpxg`, `.gpxv`, `.gpx3` ou bruts `GPXG`/`GPXV`
+et les exécute en 320x180 avec pad virtuel `A`/`B`/`Z` + joystick et réglages ImGui.
+Les jeux sont des fichiers GPX séparés, pas des APK : `BRUTAL FIGHTER`
+(`games/brutal_fighter/main.c`, auteur `Virtix Studio Coding`) est livré dans
+`builds/brutal_fighter.gpxg`, `.xv` et `.zip` et se charge depuis GPX Game.
 Plateformes X11 et Android.
 
-L'interface des deux applications n'est pas en pixel art : police vectorielle TTF
+L'interface des applications n'est pas en pixel art : police vectorielle TTF
 anticrénelée (`pyxora_font.hpp`), boutons, panneaux, curseurs et icônes à coins
 arrondis lisses et lissage bilinéaire actif par défaut sur l'image GPX 320x180.
 Les formats GPX (`GPXG`, `XVG1`, ZIP, `GPXV`, `.gpx25`) et la chaîne C → GPXG sont
@@ -32,6 +36,7 @@ détaillés dans [`readme_format_gpx.md`](readme_format_gpx.md).
 - Émulateur GPX (`pyxora_gpx.hpp`) : VM 32 bits type MIPS (versions 1 et 2, delais de branchement, instructions etendues, `SWL`/`SWR`/`TEQ`), 1 Mio de mémoire, écran 320x180, chargeur GPXG brut, conteneur `XVG1` (`.xv`), ZIP stocké ou deflate (`.zip`) et vidéo `GPXV` (`.gpxv`)
 - Jeux GPX compilés en C : `tools/gpxcc` (Clang MIPS32 → GPXG v2, `--pack` pour `.xv`/`.zip`), bibliothèque `tools/gpxlib.h`, jeu complet `games/operation_aurore/main.c` livré dans `builds/operation_aurore.*`
 - Jeu GPX `games/foot/main.c` : foot top-down 1v1 + gardiens, premier à 5 buts, build `builds/foot.*`
+- Jeu GPX `games/brutal_fighter/main.c` : boxe arcade en perspective, 5 combattants, 3 rounds, specials, KO, sous-titres français et record sauvegardé, build `builds/brutal_fighter.*`
 - Compilateur GPXC et format GPX3 : `tools/gpxc` (lexer, parser, typage, IR, optimisation, codegen, validation), en-têtes `gpx/compiler.hpp`, `gpx/format.hpp`, `gpx/runtime.hpp`, test `tests/test_gpxc.cpp` ; GPX Game charge et exécute `.gpx3` avec sauvegarde d'état ; GPXG v1/v2 reste inchangé
 - Reglages persistants (`pyxora_settings.hpp`) : volumes général/effets, mute, FPS, taille et sens du pad (gaucher), vitesse 1x à 3x, lissage actif par défaut, scanlines, affichage du pad, sauvegarde `settings.cfg`
 - Interface ImGui locale (`third_party/imgui/` + backend logiciel `pyxora_imgui.hpp`) pour les fenêtres de paramètres et de création
@@ -80,8 +85,13 @@ Pour construire l'application `GPX Game` (package `com.virtix.gpxgame`, activit�
 Sortie : `android/out_gpxgame/gpxgame.apk`. Les variables `APP_ID`, `ACTIVITY`,
 `JAVA_SRC`, `JAVA_PKG`, `MANIFEST`, `JNI_CLASS`, `OUT` et `APK_NAME` permettent de
 paramétrer `build.sh` pour une autre application.
+
 La signature utilise `pyxora.jks` du dossier personnel Termux (ou `PYXORA_KS`) pour
-rester compatible avec les mises à jour de l'application installée.
+rester compatible avec les mises à jour de l'application installée. À la racine,
+`bash build.sh` compile l'APK GPX Game sans `git pull`, vérifie la signature avec
+`apksigner` puis remplace atomiquement `gpxgame.apk` dans `Download/GPX` (ou `$GPX`).
+Les jeux GPX comme BRUTAL FIGHTER ne sont pas des APK : ce sont des fichiers `.gpxg`,
+`.xv` ou `.zip` chargés par l'émulateur GPX Game.
 
 ### Éditeur visuel
 `editor.cpp` s'ouvre sur l'éditeur de sprites (grille 16x16, palette, contenu, aperçu).
@@ -125,9 +135,9 @@ Un mur n'est jamais franchissable. Un coeur rend une vie (maximum 3), un pic ble
 contact. La sortie ne s'ouvre qu'après toutes les pièces.
 
 ## GPX Game : émulateur GPX
-`gpxgame.cpp` est l'émulateur (comme PPSSPP pour la PSP). Son accueil propose
-`ZONE ROUGE 3D`, `LISIERE NOIRE 3D`, `CHARGER UN JEU`, `CONTINUER`, `JEU DEMO`,
-`SCENE 3D GPX`, `TEST DE PERFORMANCE`, `VIDEO DEMO` et `PARAMETRES`. Le bouton
+`gpxgame.cpp` est l'émulateur (comme PPSSPP pour la PSP). Son accueil ne contient
+plus de jeux intégrés : il propose uniquement `CHARGER UN JEU`, `CONTINUER` et
+`PARAMETRES`, avec la bibliothèque des jeux importés sur la droite. Le bouton
 `CHARGER UN JEU` ouvre le sélecteur de fichiers Android et accepte :
 
 - un jeu GPXG brut (`.gpxg`, `.pgx`, `.xv` ou toute extension, seuls les 4 premiers
@@ -137,22 +147,43 @@ contact. La sortie ne s'ouvre qu'après toutes les pièces.
 - un `.zip` (méthode stockée 0 ou deflate 8) contenant un `.xv`, un `.pgx`/`.gpxg`
   ou un GPXG brut ; le premier jeu exploitable est lance.
 
-### Jeux 3D natifs et test de performance
+### Jeu GPX BRUTAL FIGHTER
 
-- `ZONE ROUGE 3D` (`gpx/shooter3d.hpp`) : shooter top-down 3D natif, vagues d'ennemis,
-  esquive, rechargement, pickups, combo, record sauvegarde, rendu Vulkan/GLES/logiciel,
-  fiche du jeu avec l'auteur `Virtix Studio Coding`.
-- `LISIERE NOIRE 3D` (`gpx/aventure.hpp`) : aventure 3D native, forêt procédurale,
-  missions, inventaire, combat, cinématique d'intro, fiche du jeu.
-- `SCENE 3D GPX` (`gpx/demo3d.hpp`) : scène de test de performance, ville en ruine
-  procédurale avec maisons, arbres, voitures, motos, piétons qui se battent,
-  policiers et ivrognes, feux et fumée, poussière et audio synthétisé.
-- `TEST DE PERFORMANCE` : panneau de mesures en direct (FPS instantané, min, moyenne,
-  max, temps image, temps de présentation, triangles, appels, résolution, backend),
-  batterie et températures réelles lues par JNI (`BatteryManager`) et `sysfs`
-  (`/sys/class/power_supply`, `/sys/class/thermal`), avec « N/D » si le capteur
-  n'existe pas. La vidéo GPXV de démonstration est affichée en aperçu en haut à droite.
-- Le bouton `VIDEO DEMO` ouvre la même section de test et charge la vidéo GPXV.
+BRUTAL FIGHTER est un jeu GPX (`games/brutal_fighter/main.c`), pas une application
+Android séparée : son APK n'existe pas. Il est compilé avec `tools/gpxcc` en GPXG v3
+avec le titre `BRUTAL FIGHTER` et l'auteur `Virtix Studio Coding` dans les
+métadonnées, puis packé en `.xv` et `.zip` :
+
+    tools/gpxcc games/brutal_fighter/main.c -o builds/brutal_fighter.gpxg --pack --v3 --title "BRUTAL FIGHTER" --author "Virtix Studio Coding"
+
+Le jeu n'est pas affiché sur l'accueil de GPX Game : on le charge avec
+`CHARGER UN JEU` (ou depuis la bibliothèque une fois importé).
+
+- Écran titre, commandes, fiche du jeu et sélection parmi cinq combattants aux
+  statistiques et couleurs distinctes (`KARIM VOLT`, `BRUNO ROCHE`, `DIEGO SOL`,
+  `IVAN OURSON`, `LENA VIPERE`), chacun avec un style et un coup spécial nommé.
+- Ring en perspective 320x180 : tapis, cordes, poteaux, projecteurs, arbitre, foule
+  animée de 72 spectateurs, boxeurs procéduraux articulés (tête, torse, bras, gants,
+  jambes, short, cheveux), ombres, particules d'impact et cinématiques d'intro, de
+  spécial et de K.O.
+- Combat en trois rounds de 45 secondes : déplacement libre dans le ring, jab (A
+  maintenu enchaîne), direct lourd (B), garde (Z), jauge de spécial qui monte en
+  frappant, attaque spéciale (Z avec la jauge pleine et à portée), IA adverse qui
+  approche, recule, pare, frappe et utilise son spécial, K.O. ou décision aux
+  points, série de victoires, record, combats et K.O. sauvegardés dans le fichier
+  `.sav` du jeu.
+- Commandes : joystick ou flèches pour se déplacer, `A` (ou Espace) pour le jab,
+  `B` (ou Entrée) pour le direct lourd, `Z` (ou E) pour la garde, `Z` quand la jauge
+  est pleine pour le spécial, `A`/`B` pour valider ou revenir dans les menus.
+- Sous-titres français (accueil, annonces de round, commentaires de coups, spécial,
+  K.O., victoire, défaite) et annonces sonores synthétisées avec le syscall 30
+  (cloches, impacts, whooshs, jingles). La VM GPX ne joue que des tonalités : elle
+  ne peut pas lire d'échantillons WAV, donc il n'y a pas de voix enregistrées.
+
+Les anciens modules 3D natifs (`gpx/shooter3d.hpp`, `gpx/aventure.hpp`,
+`gpx/demo3d.hpp`) restent dans le dépôt avec leurs tests, mais ne sont plus inclus ni
+affichés par GPX Game. Aucun APK séparé n'est fourni pour ZONE ROUGE 3D, LISIERE
+NOIRE 3D ou SCENE 3D GPX.
 
 ### Signature d'un jeu GPXG (petit-boutiste)
 
@@ -287,13 +318,15 @@ Exemples complets :
 - `gpx_demo.hpp`, `gpxv_demo.hpp` : jeu et vidéo GPXV de démonstration embarqués
 - `pyxora_export.hpp` : parseur `.pyx`, assembleur GPX, assembleur MIPS/ELF/PBP, SFO et kit APK
 - `pyxora_gpx25_export.hpp`, `gpx25_template.hpp` : export d'une scène 3D vers GPXG/XVG1/ZIP
-- `gpxgame.cpp` : application GPX Game, émulateur GPX (accueil, import, exécution, pad, pause et réglages ImGui)
+- `gpxgame.cpp` : application GPX Game, émulateur GPX sans jeux intégrés (accueil, import, exécution, pad, pause et réglages ImGui)
+- `gpx/render3d.hpp`, `gpx/vulkan3d.hpp`, `gpx/gpu3d.hpp`, `gpx/audio.hpp` : rendu 3D PBR, backend Vulkan, GPU Android et audio procédural GPX3D
 - `player.cpp` : lecteur autonome embarqué dans un APK exporté
 - `platform_x11.cpp` : fenêtre, entrées et affichage X11
 - `android/` : activités Java (`PyxoraActivity`, `GpxActivity`), backend JNI, manifestes,
   scripts de construction (`build.sh`, `build_gpxgame.sh`, `export.sh`)
 - `examples/` : cinq jeux d'exemple
 - `games/operation_aurore/main.c` : jeu GPX complet (titre, cinématique, shoot'em up, boss, debriefing)
+- `games/brutal_fighter/main.c` : jeu GPX de boxe en perspective (5 combattants, ring, foule, arbitre, spécials, sous-titres, sauvegarde)
 - `tools/` : `gpxcc` (C → GPXG), `gpxc` (GPXScript → GPX3), `gpxlib.h`, `gpx.ld`, polices bitmap et outil `gpxv_tool.py`
 - `gpx/` : modules GPX3 (`core.hpp`, `format.hpp`, `compiler.hpp`, `runtime.hpp`)
 - `demos/`, `builds/` : vidéo de démonstration et jeux GPX livrés (`.gpxg`, `.xv`, `.zip`)
@@ -316,7 +349,8 @@ Exemples complets :
 - L'APK Android et l'APK de jeu exporté n'ont pas encore été validés sur un téléphone physique
 - L'émulateur GPX a été validé sans fenêtre (VM, ZIP, XVG1, GPXV, rendu, réglages, captures, jeu OPERATION AURORE) mais pas sur un téléphone physique pour l'import Android et le tactile ; le conteneur `.xv` (`XVG1`) est une définition propre à ce dépôt, aucun format `.xv` ou `.pgx` externe n'existait localement
 - Le bit 8 des entrées correspond à « bas » sur le joystick de l'émulateur et à Échap dans la VM GPX d'origine ; les jeux qui testent ce bit comme « quitter » doivent en tenir compte. Les bits étendus 64 à 4096 sont documentés dans `readme_format_gpx.md`
-- Les jeux 3D natifs (`ZONE ROUGE 3D`, `LISIERE NOIRE 3D`, `SCENE 3D GPX`) sont compilés dans l'APK hôte ; les formats GPXG/XVG1 contiennent du bytecode VM MIPS/GPXC et ne savent pas embarquer de rendu 3D natif. Leur conversion en `.gpxg` ou `.xv` demande une architecture dédiée (non réalisée). BRUTAL FIGHTER et COC: City of Criminal ne sont pas encore commencés.
+- GPX Game n'embarque plus aucun jeu : les raccourcis et le code natif des jeux intégrés ont été retirés de l'accueil. Les modules 3D natifs historiques (`ZONE ROUGE 3D`, `LISIERE NOIRE 3D`, `SCENE 3D GPX`) restent des en-têtes et tests du dépôt, sans accès depuis l'accueil et sans APK séparé. Les formats GPXG/XVG1 contiennent du bytecode VM MIPS/GPXC pour un écran 2D 320x180 : ils ne savent pas embarquer un jeu 3D natif ; leur conversion en `.gpxg` ou `.xv` demanderait une architecture dédiée (non réalisée).
+- BRUTAL FIGHTER est un jeu GPX 320x180 en perspective (pas un APK), validé dans la VM hors téléphone : menus, sélection, combat, garde, spécial, K.O., décision aux points, sauvegarde et captures d'écran. Les cinq combattants sont des modèles procéduraux ; les annonces sont des sous-titres français et des tonalités synthétisées, pas des voix enregistrées (la VM GPX ne lit pas de WAV). L'import et le tactile sur téléphone Android, la manette et l'audio sur haut-parleur n'ont pas été validés sur un appareil physique. COC: City of Criminal n'est pas commencé ; ce sera également un jeu GPX (pas un APK), pas encore livré.
 - Les mesures de batterie, température et courant dépendent des capteurs exposés par le téléphone ; elles n'ont pas été validées sur un appareil physique, seulement par test sysfs hors téléphone.
 - Le rendu ImGui est logiciel (police vectorielle DejaVu Sans Condensed embarquée dans `pyxora_font.hpp`) sans backend GPU
 - Les liens X11 et les tests fenêtrés n'ont pas pu être reconstruits localement (en-têtes `X11/XKblib.h` absents sous proot) ; les captures d'interface ont été vérifiées hors X11
@@ -358,9 +392,10 @@ octets max). Le fichier est `GPXGame/saves/<jeu>.sav`, un par jeu. Voir
 
     bash build.sh
 
-Recupere le depot (git pull), compile `gpxgame` dans `build_termux/` et copie
-le binaire dans `~/storage/downloads/GPX/` (ou `~/GPX/` sans acces au stockage),
-en supprimant l'ancien. Le dossier `build/` n'est pas utilise.
+Compile l'APK GPX Game sans `git pull`, vérifie sa signature avec `apksigner`
+puis remplace atomiquement `gpxgame.apk` dans `~/storage/downloads/GPX/` (ou
+`/sdcard/Download/GPX/`, `$GPX` ou `~/GPX/` selon le stockage disponible) ; en cas
+d'échec l'ancien APK est conservé. Le dossier `build/` n'est pas utilisé.
 
 ### GPU virtuel
 
