@@ -72,6 +72,30 @@ vec3 shadeLight(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 base, vec3 F0,
   vec3 F = F0 + (vec3(1.0) - F0) * f5;
   return ((vec3(1.0) - F) * invMetal * base * 0.318309886 + specScale * F) * radiance * NdotL;
 }
+vec3 skyColor(vec3 d, vec3 sun, float sunAmt) {
+  float h = d.y;
+  vec3 c = mix(vec3(0.62, 0.74, 0.92), vec3(0.16, 0.34, 0.80), sqrt(clamp(h, 0.0, 1.0)));
+  c = mix(c, vec3(0.16, 0.14, 0.12), smoothstep(0.0, 0.2, -h));
+  float s = max(dot(d, sun), 0.0);
+  c += vec3(1.0, 0.85, 0.6) * (pow(s, 8.0) * 0.2 + pow(s, 256.0) * 3.0) * sunAmt;
+  return c;
+}
+vec3 skyIrr(vec3 n, vec3 sun) {
+  vec3 t = abs(n.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  vec3 b1 = normalize(cross(t, n));
+  vec3 b2 = cross(n, b1);
+  vec3 a = skyColor(n, sun, 0.0) * 2.0;
+  a += skyColor(normalize(n + b1), sun, 0.0);
+  a += skyColor(normalize(n - b1), sun, 0.0);
+  a += skyColor(normalize(n + b2), sun, 0.0);
+  a += skyColor(normalize(n - b2), sun, 0.0);
+  return a * (1.0 / 6.0);
+}
+vec3 skySpec(vec3 r, float rough, vec3 sun) {
+  float sharp = (1.0 - rough) * (1.0 - rough);
+  return mix(skyColor(r, sun, sharp), skyIrr(r, sun), smoothstep(0.1, 0.9, rough));
+}
+
 void main() {
   vec2 uv = vUV * pc.extra.yz;
   vec3 albedoTex = texture(uAlbedo, uv).bgr;
@@ -135,16 +159,14 @@ void main() {
     Lo += shadeLight(N, V, L, u.pointColor[i].rgb * att, base, F0, a2, k, oneMinusK, gvDen,
                      NdotV, invMetal, NdotL);
   }
-  float hemi = N.y * 0.5 + 0.5;
-  float ambI = u.lightDir.w * 1.4 * (1.0 - metal * 0.7);
-  Lo += base * vec3(0.10 + 0.26 * hemi, 0.09 + 0.37 * hemi, 0.08 + 0.60 * hemi) * ambI;
+  vec3 sunDir = normalize(-u.lightDir.xyz);
+  float ambI = u.lightDir.w * 1.4;
+  float fr = pow(1.0 - NdotV, 5.0);
+  vec3 Fr = F0 + (max(vec3(1.0 - rough), F0) - F0) * fr;
+  Lo += (vec3(1.0) - Fr) * invMetal * base * skyIrr(N, sunDir) * ambI;
   if (pc.extra.x > 0.0) {
     vec3 R = N * (2.0 * NdotV) - V;
-    float up = clamp(R.y * 0.5 + 0.5, 0.0, 1.0);
-    float fres = pow(1.0 - NdotV, 5.0);
-    float env = (pc.extra.x + (1.0 - pc.extra.x) * fres) * (1.0 - rough * 0.75);
-    Lo += vec3(0.35 + 0.35 * up, 0.45 + 0.35 * up, 0.72 + 0.20 * up) * env *
-          (F0 * 0.75 + 0.25 * base * invMetal);
+    Lo += skySpec(R, rough, sunDir) * Fr * mix(pc.extra.x, 1.0, fr) * ambI;
   }
   Lo += base * pc.params.w * 2.2;
   if (u.fogColor.w > 0.0) {
