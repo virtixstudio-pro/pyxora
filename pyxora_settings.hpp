@@ -39,6 +39,7 @@ struct Settings {
   bool effects = true;
   float lod = 100.f;      // distance LOD en % (50 a 150)
   bool dynamicRes = false; // baisse de resolution 3D si le budget temps est depasse
+  int engine3d = 0;        // 0 auto (Vulkan puis GLES puis logiciel), 1 OpenGL ES, 2 Vulkan
 
   bool autoSave = true;   // sauvegarde automatique periodique
   bool saveThumbs = true; // miniatures dans les sauvegardes
@@ -76,6 +77,7 @@ struct Settings {
     speed = std::clamp(speed, 1, 3);
     quality = std::clamp(quality, 0, 2);
     internalRes = std::clamp(internalRes, 0, 2);
+    engine3d = std::clamp(engine3d, 0, 2);
     photoScale = std::clamp(photoScale, 1, 3);
     if (fpsLimit != 0 && fpsLimit != 30 && fpsLimit != 60 && fpsLimit != 120 && fpsLimit != 144)
       fpsLimit = 60;
@@ -118,7 +120,7 @@ struct Settings {
                   "AUDIODEV %d\nFPS %d\nPAD %.1f\nPADLEFT %d\nSENS %.1f\nINVERTY %d\n"
                   "SPEED %d\nSCAN %d\nSMOOTH %d\nSHOWPAD %d\n"
                   "QUALITY %d\nFPSLIMIT %d\nVSYNC %d\nRES %d\nTEXTURES %d\nSHADOWS %d\n"
-                  "EFFECTS %d\nLOD %.1f\nDYNRES %d\nAUTOSAVE %d\nSAVETHUMBS %d\n"
+                  "EFFECTS %d\nLOD %.1f\nDYNRES %d\nENGINE3D %d\nAUTOSAVE %d\nSAVETHUMBS %d\n"
                   "PHOTOSCALE %d\nDEBUG %d\n",
                   double(s.master), double(s.music), double(s.sfx), double(s.ambience),
                   s.mute ? 1 : 0, s.audioDevice, s.showFps ? 1 : 0, double(s.padScale),
@@ -126,7 +128,7 @@ struct Settings {
                   s.scanlines ? 1 : 0, s.smooth ? 1 : 0, s.showPad ? 1 : 0,
                   s.quality, s.fpsLimit, s.vsync ? 1 : 0, s.internalRes, s.textures ? 1 : 0,
                   s.shadows ? 1 : 0, s.effects ? 1 : 0, double(s.lod), s.dynamicRes ? 1 : 0,
-                  s.autoSave ? 1 : 0, s.saveThumbs ? 1 : 0, s.photoScale, s.debugInfo ? 1 : 0);
+                  s.engine3d, s.autoSave ? 1 : 0, s.saveThumbs ? 1 : 0, s.photoScale, s.debugInfo ? 1 : 0);
     return std::string(buf);
   }
 
@@ -167,6 +169,7 @@ struct Settings {
       else if (key == "SHADOWS") { if (ls >> iv) { s.shadows = iv != 0; any = true; } }
       else if (key == "EFFECTS") { if (ls >> iv) { s.effects = iv != 0; any = true; } }
       else if (key == "LOD") { if (ls >> s.lod) any = true; }
+      else if (key == "ENGINE3D") { if (ls >> iv) { s.engine3d = iv; any = true; } }
       else if (key == "DYNRES") { if (ls >> iv) { s.dynamicRes = iv != 0; any = true; } }
       else if (key == "AUTOSAVE") { if (ls >> iv) { s.autoSave = iv != 0; any = true; } }
       else if (key == "SAVETHUMBS") { if (ls >> iv) { s.saveThumbs = iv != 0; any = true; } }

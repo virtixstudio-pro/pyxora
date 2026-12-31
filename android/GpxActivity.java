@@ -32,6 +32,7 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
   SurfaceView sv; SurfaceHolder holder; Bitmap bmp; int[] buf; int cw, ch; boolean started;
   java.nio.ByteBuffer fb;
   Rect dst = new Rect();
+  final Paint filterPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
   SharedPreferences prefs;
   volatile boolean volCursor = true;
   volatile int maxFps = 60, audioRoute = 0;
@@ -315,7 +316,7 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
     float s = Math.min((float) W / cw, (float) H / ch);
     int dw = (int) (cw * s), dh = (int) (ch * s);
     dst.set((W - dw) / 2, (H - dh) / 2, (W + dw) / 2, (H + dh) / 2);
-    c.drawColor(Color.BLACK); c.drawBitmap(bmp, null, dst, null);
+    c.drawColor(Color.BLACK); c.drawBitmap(bmp, null, dst, filterPaint);
     holder.unlockCanvasAndPost(c);
   }
   public void surfaceCreated(SurfaceHolder h) { if (!started) { started = true; new Thread(() -> nativeRun()).start(); } }
@@ -365,7 +366,7 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
     int pr = glCreateProgram(); glAttachShader(pr, vs); glAttachShader(pr, fs); glBindAttribLocation(pr, 0, "p"); glLinkProgram(pr); glUseProgram(pr);
     glPr = pr;
     int[] tx = new int[1]; glGenTextures(1, tx, 0); glTex = tx[0]; glBindTexture(GL_TEXTURE_2D, glTex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, cw, ch, 0, GL_RGBA, GL_UNSIGNED_BYTE, null);
     qv = java.nio.ByteBuffer.allocateDirect(32).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();

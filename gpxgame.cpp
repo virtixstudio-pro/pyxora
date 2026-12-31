@@ -81,8 +81,8 @@ bool flatButton(Pyxora& g, const std::string& label, float x, float y, float w, 
 
 void uiSection(Pyxora& g, float x, float y, float w, const std::string& label) {
   Canvas& cv = *g.canvas();
-  g.text(x + 4, y, label, ui::dim, 1);
-  cv.rect(x + 4, y + 13, w - 8, 1, ui::line);
+  g.text(x + 4, y, label, ui::dim, 2);
+  cv.rect(x + 4, y + 18, w - 8, 1, ui::line);
 }
 
 bool uiToggle(Pyxora& g, float x, float y, float w, const std::string& label, bool& v) {
@@ -849,7 +849,7 @@ int main() {
                            e.info.category;
         if (!e.info.version.empty()) meta += "  v" + e.info.version;
         if (!e.info.author.empty()) meta += "  " + e.info.author;
-        g.text(508, y + 32, truncateText(meta, 54), ui::dim, 1);
+        g.text(508, y + 32, truncateText(meta, 30), ui::dim, 2);
         if (sur && g.click()) {
           detailIndex = int(ei);
           detailOpen = true;
@@ -858,7 +858,7 @@ int main() {
       }
       if (library.empty()) {
         g.text(404, 152, "AUCUN JEU INSTALLE", ui::dim, 2);
-        g.text(404, 180, "CHARGER UN JEU OU IMPORTER UN .GPX3", ui::dim, 1);
+        g.text(404, 180, "CHARGER UN JEU OU IMPORTER UN .GPX3", ui::dim, 2);
       } else if (shown == 0) {
         g.text(404, 152, "AUCUN JEU DANS CETTE CATEGORIE", ui::dim, 2);
       }
@@ -912,44 +912,44 @@ int main() {
       else vm.draw(*g.canvas(), 0, 0, 3, settings.smooth, settings.scanlines);
 
       // Barre de jeu sobre, alignee sur le HUD 3D.
-      if (flatButton(g, "MENU", 8, 6, 76, 28, false, false, 1) && !overlay) {
+      if (flatButton(g, "MENU", 8, 6, 76, 28, false, false, 2) && !overlay) {
         showSettings = true;
         settingsTab = 0;
         settingsSub = 0;
       }
-      if (!overlay && flatButton(g, "PAUSE", 90, 6, 80, 28, false, false, 1)) {
+      if (!overlay && flatButton(g, "PAUSE", 90, 6, 80, 28, false, false, 2)) {
         showSettings = true;
         settingsTab = 0;
         settingsSub = 0;
       }
       if (!overlay && !isVideo) {
-        if (flatButton(g, "SAUVER", 176, 6, 84, 28, false, false, 1))
+        if (flatButton(g, "SAUVER", 176, 6, 84, 28, false, false, 2))
           setStatus(doSave(1) ? "SLOT 1 SAUVE" : "ECHEC SAUVEGARDE");
-        if (flatButton(g, "SAVES", 266, 6, 80, 28, false, false, 1)) {
+        if (flatButton(g, "SAVES", 266, 6, 80, 28, false, false, 2)) {
           refreshSaves();
           showSaves = true;
         }
-        if (flatButton(g, "PHOTO", 352, 6, 80, 28, false, false, 1)) {
+        if (flatButton(g, "PHOTO", 352, 6, 80, 28, false, false, 2)) {
           std::string sp = libPath(g, "screens/gpx_" + std::to_string(long(time(nullptr))) + ".bmp");
           setStatus(saveBmp(g, sp, currentFrame(), gpx::GW, gpx::GH, settings.photoScale)
                         ? "PHOTO ENREGISTREE"
                         : "ECHEC PHOTO");
         }
       }
-      if (statusT > 0) g.text(444, 14, truncateText(status, 30), ui::accent, 1);
+      if (statusT > 0) g.text(444, 13, truncateText(status, 30), ui::accent, 2);
 
       if (settings.showFps) {
         char fb[40];
         std::snprintf(fb, sizeof fb, "%d FPS  %.1f MS", int(g.fps() + 0.5f),
                       double(g.frameMs()));
-        g.text(W - int(g.textWidth(fb, 1)) - 12, H - 18, fb, ui::dim, 1);
+        g.text(W - int(g.textWidth(fb, 2)) - 12, H - 28, fb, ui::dim, 2);
       }
       if (settings.debugInfo) {
         char db[96];
         std::snprintf(db, sizeof db, "RENDU %.2f MS  PRESENT %.2f MS  %s",
                       double(g.presentMs()), double(g.frameMs()),
                       isGpx3 ? "GPX3" : (isVideo ? "GPXV" : "GPXG"));
-        g.text(12, H - 36, db, ui::ok, 1);
+        g.text(12, H - 52, db, ui::ok, 2);
       }
 
       if (!overlay && !isVideo && (currentExited() || !currentError().empty())) {
@@ -958,7 +958,7 @@ int main() {
         uiPanel(g, 292, 152, 376, 236);
         if (!err.empty()) {
           g.textCentered(478, 174, "ERREUR", ui::danger, 3);
-          g.textCentered(478, 214, truncateText(err, 54), ui::text, 1);
+          g.textCentered(478, 214, truncateText(err, 34), ui::text, 2);
           if (isGpx3) {
             g.textCentered(478, 242, "PROGRAMME GPX3", ui::dim, 2);
           } else {
@@ -995,21 +995,21 @@ int main() {
         cv.roundRectAA(116, 88, 320, 180, 4, ui::surface3);
         g.textCentered(276, 162, truncateText(e.info.title, 18), ui::text, 3);
       }
-      cv.roundRectAA(116, 284, 150, 26, 3, ui::accentDim);
-      cv.roundRectStrokeAA(116, 284, 150, 26, 3, 1.f, ui::accent);
-      g.text(128, 292, truncateText(e.info.category, 18), ui::accent, 1);
+      cv.roundRectAA(116, 282, 168, 30, 3, ui::accentDim);
+      cv.roundRectStrokeAA(116, 282, 168, 30, 3, 1.f, ui::accent);
+      g.text(128, 290, truncateText(e.info.category, 15), ui::accent, 2);
       g.text(116, 330, e.info.kind == gpx3::GameKind::Video ? "VIDEO GPX" : "JEU GPX",
-             ui::dim, 1);
-      g.text(116, 350,
+             ui::dim, 2);
+      g.text(116, 354,
              "FORMAT " + std::string(e.info.kind == gpx3::GameKind::Gpx3 ? "GPX3" :
                                      e.info.kind == gpx3::GameKind::Video ? "GPXV" : "GPXG"),
-             ui::dim, 1);
+             ui::dim, 2);
       g.text(464, 90, truncateText(e.info.title, 22), ui::text, 3);
       g.text(466, 132, e.info.author.empty() ? "AUTEUR INCONNU" : truncateText(e.info.author, 34),
              ui::accent, 2);
       std::string vline = "VERSION " + (e.info.version.empty() ? std::string("1.0") : e.info.version);
       g.text(466, 158, vline, ui::dim, 2);
-      g.text(466, 190, "DESCRIPTION", ui::dim, 1);
+      g.text(466, 190, "DESCRIPTION", ui::dim, 2);
       std::string desc = e.info.description.empty() ? "Aucune description fournie." : e.info.description;
       drawWrapped(g, 466, 208, desc, 38, 2, ui::text, 5);
       if (flatButton(g, "JOUER", 466, 414, 164, 40, true)) {
@@ -1052,11 +1052,11 @@ int main() {
         g.text(tx + 12, ty + 104, label, ui::accent, 2);
         if (sv.valid) {
           g.text(tx + 12, ty + 124,
-                 truncateText(sv.slot.name + "  " + saveDate(sv.slot.timestamp), 32), ui::dim, 1);
+                 truncateText(sv.slot.name + "  " + saveDate(sv.slot.timestamp), 16), ui::dim, 2);
         } else {
-          g.text(tx + 12, ty + 124, "EMPLACEMENT LIBRE", ui::dim, 1);
+          g.text(tx + 12, ty + 124, "SLOT LIBRE", ui::dim, 2);
         }
-        if (flatButton(g, "JOUER", tx + 10, ty + 142, 76, 28, false, false, 1) && sv.valid) {
+        if (flatButton(g, "JOUER", tx + 10, ty + 142, 76, 28, false, false, 2) && sv.valid) {
           if (loadSaveSlot(i)) {
             showSaves = false;
             setStatus("SAUVEGARDE CHARGE");
@@ -1064,7 +1064,7 @@ int main() {
             setStatus("SAUVEGARDE INCOMPATIBLE", 3.f);
           }
         }
-        if (flatButton(g, "SAUVER", tx + 94, ty + 142, 82, 28, false, false, 1)) {
+        if (flatButton(g, "SAUVER", tx + 94, ty + 142, 82, 28, false, false, 2)) {
           setStatus(doSave(i) ? (i == 0 ? "AUTO SAUVE" : "SLOT SAUVE") : "ECHEC SAUVEGARDE");
         }
       }
@@ -1138,6 +1138,12 @@ int main() {
         int res = settings.internalRes;
         if (uiCycle(g, cx, y, cw, "RESOLUTION INTERNE", res, {"640 X 360", "960 X 540", "1280 X 720"})) {
           settings.internalRes = res;
+          settingsChanged = true;
+        }
+        y += 38.f;
+        int eng = settings.engine3d;
+        if (uiCycle(g, cx, y, cw, "MOTEUR 3D", eng, {"AUTO", "OPENGL ES", "VULKAN"})) {
+          settings.engine3d = eng;
           settingsChanged = true;
         }
         y += 38.f;
@@ -1236,12 +1242,12 @@ int main() {
           settingsChanged = true;
         }
         y += 40.f;
-        g.text(cx + 4, y, "ECONOMIE : 640X360, SANS OMBRES NI EFFETS", ui::dim, 1);
-        y += 16.f;
-        g.text(cx + 4, y, "EQUILIBRE : 960X540, OMBRES, BLOOM ET FXAA", ui::dim, 1);
-        y += 16.f;
-        g.text(cx + 4, y, "ULTRA : 1280X720, LOD ETENDU, BLOOM RENFORCE", ui::dim, 1);
-        y += 30.f;
+        g.text(cx + 4, y, "ECONOMIE : 640X360, SANS OMBRES NI EFFETS", ui::dim, 2);
+        y += 22.f;
+        g.text(cx + 4, y, "EQUILIBRE : 960X540, OMBRES, BLOOM ET FXAA", ui::dim, 2);
+        y += 22.f;
+        g.text(cx + 4, y, "ULTRA : 1280X720, LOD ETENDU, BLOOM RENFORCE", ui::dim, 2);
+        y += 34.f;
         if (flatButton(g, "OPTIONS AVANCEES", cx, y, 240, 34)) settingsSub = 1;
       } else {
         uiSection(g, cx, y, cw, "SAUVEGARDES");

@@ -11,6 +11,7 @@
 #include "gpx/physics.hpp"
 #include "gpx/gpu3d.hpp"
 #include "gpx/render3d.hpp"
+#include "gpx/vulkan3d.hpp"
 #include "gpx/zones.hpp"
 #include "pyxora.hpp"
 #include "pyxora_settings.hpp"
@@ -22,9 +23,13 @@ struct Native3DDemo {
 #ifdef __ANDROID__
   GpuRenderer gpu;
 #endif
+  VulkanRenderer vk;
+  bool vkInitTried = false, vkReady = false;
+  int lastBackend = 0;  // 0 logiciel, 2/3 GLES, 10 Vulkan (rendu reellement utilise)
   Camera cam;
   DirectionalLight light;
-  Mesh ground, cube, gem, columnBase;
+  Mesh ground, cube, gem, columnBase, brazierStand, crystal;
+  std::vector<Mesh> ruinMeshes;
   Image floorTex, floorNormal, floorRough;
   Image stoneTex, stoneNormal, stoneRough;
   SkinnedMesh column;
@@ -44,6 +49,7 @@ struct Native3DDemo {
   bool inited = false, soundReady = false;
   float t = 0.f, camYaw = 0.6f, camHeight = 3.6f, radius = 8.2f;
   float prevT = 0.f, prevCamYaw = 0.6f, prevCamHeight = 3.6f;
+  float emberT = 0.f;
   uint32_t burstCooldown = 0;
   int activeRes = 1, slowFrames = 0, fastFrames = 0;
   bool exitReq = false;
@@ -78,6 +84,31 @@ struct Native3DDemo {
     for (int i = 0; i < seg; ++i)
       m.indices.insert(m.indices.end(), {uint32_t(rings * row + i), top,
                                          uint32_t(rings * row + (i + 1) % seg)});
+    m.computeBounds();
+    return m;
+  }
+
+  // Cristal de glace facette (octaedre allonge, normales plates).
+  static Mesh makeCrystal(float radius, float height) {
+    Mesh m;
+    Vec3 top{0, height, 0}, bot{0, -height * 0.45f, 0};
+    Vec3 ring[4] = {{radius, 0, 0}, {0, 0, radius}, {-radius, 0, 0}, {0, 0, -radius}};
+    auto tri = [&](Vec3 a, Vec3 b, Vec3 c) {
+      Vec3 n = normalize(cross(b - a, c - a));
+      Vertex va;
+      va.pos = a; va.normal = n; va.tangent = normalize({b.x - a.x, b.y - a.y, b.z - a.z});
+      va.u = 0.f; va.v = 0.f;
+      Vertex vb = va; vb.pos = b; vb.u = 1.f;
+      Vertex vc = va; vc.pos = c; vc.v = 1.f;
+      uint32_t base = uint32_t(m.vertices.size());
+      m.vertices.push_back(va); m.vertices.push_back(vb); m.vertices.push_back(vc);
+      m.indices.insert(m.indices.end(), {base, base + 1, base + 2});
+    };
+    for (int i = 0; i < 4; ++i) {
+      Vec3 p = ring[i], q = ring[(i + 1) & 3];
+      tri(top, p, q);
+      tri(bot, q, p);
+    }
     m.computeBounds();
     return m;
   }
@@ -124,7 +155,9 @@ struct Native3DDemo {
     y = ((y % size) + size) % size;
     float u = (float(x) + 0.5f) / float(size), v = (float(y) + 0.5f) / float(size);
     int cell = std::max(1, size / std::max(1, tiles));
-    bool joint = (x % cell) < 2 || (y % cell) < 2;
+    int row = y / cell;
+    int xb = (x + ((row & 1) ? cell / 2 : 0)) % size;
+    bool joint = (xb % cell) < 2 || (y % cell) < 2;
     float n = periodicNoise(u, v, 8, seed) * 0.55f +
               periodicNoise(u, v, 16, seed + 11u) * 0.30f +
               periodicNoise(u, v, 32, seed + 23u) * 0.15f;
@@ -150,10 +183,19 @@ struct Native3DDemo {
       for (int x = 0; x < size; ++x) {
         float u = (float(x) + 0.5f) / float(size), v = (float(y) + 0.5f) / float(size);
         int cell = std::max(1, size / std::max(1, tiles));
-        bool joint = (x % cell) < 2 || (y % cell) < 2;
+        int row = y / cell;
+        int xb = (x + ((row & 1) ? cell / 2 : 0)) % size;
+        bool joint = (xb % cell) < 2 || (y % cell) < 2;
         float n = periodicNoise(u, v, 12, seed + 5u);
         float h = stoneHeight(x, y, size, tiles, seed);
-        float shade = joint ? 0.9f : 0.82f + 0.26f * n + 0.08f * h;
+        // Teinte legerement differente par dalle pour casser la repetition.
+        uint32_t bh = uint32_t(xb / cell) * 2654435761u + uint32_t(row) * 2246822519u + seed;
+        bh = (bh ^ (bh >> 15)) * 1274126177u;
+        float blockTint = 0.90f + 0.20f * float((bh >> 8) & 255) / 255.f;
+        float edge = std::min(std::min(xb % cell, cell - 1 - (xb % cell)),
+                              std::min(y % cell, cell - 1 - (y % cell)));
+        float bevel = joint ? 0.72f : (0.88f + 0.12f * std::clamp(float(edge) / 3.f, 0.f, 1.f));
+        float shade = bevel * blockTint * (0.84f + 0.22f * n + 0.08f * h);
         float r = (joint ? jr : br) * shade;
         float g = (joint ? jg : bg) * shade;
         float b = (joint ? jb : bb) * shade;
@@ -174,9 +216,13 @@ struct Native3DDemo {
   }
 
   void init() {
-    ground = makePlane(14.f, 14.f, 4);
+    ground = makePlane(30.f, 30.f, 4);
     cube = makeCube(1.2f);
     gem = makeCube(0.5f);
+    brazierStand = makeCylinder(10, 2, 0.24f, 1.15f);
+    crystal = makeCrystal(0.17f, 0.62f);
+    ruinMeshes = {makeCylinder(10, 3, 0.62f, 5.6f), makeCylinder(8, 2, 0.58f, 3.1f),
+                  makeCylinder(6, 1, 0.65f, 1.0f)};
     makeColumnMesh();
     pillarLods = {makeCylinder(12, 4, 0.45f, 3.4f), makeCylinder(6, 2, 0.45f, 3.4f),
                   makeCylinder(4, 1, 0.45f, 3.4f)};
@@ -186,8 +232,8 @@ struct Native3DDemo {
     buildStoneSet(128, 2, 41u, 0xFFA38E73u, 0xFF51463Cu, stoneTex, stoneNormal, stoneRough);
     cam.fovY = 0.95f;
     light.direction = normalize({-0.35f, -1.f, -0.25f});
-    light.intensity = 1.05f;
-    light.ambient = 0.20f;
+    light.intensity = 1.22f;
+    light.ambient = 0.22f;
     light.color = {1.f, 0.96f, 0.88f};
     light.shadows = true;
     particles.gravity = -3.2f;
@@ -308,6 +354,18 @@ struct Native3DDemo {
         audio.play(gpx3::AudioCue::Jump, 0.7f);
       }
       if (burstCooldown > 0) --burstCooldown;
+      emberT -= dt;
+      if (emberT <= 0.f) {
+        emberT = 0.16f;
+        for (int i = 0; i < 3; ++i) {
+          float a = 6.2831853f * float(i) / 3.f;
+          Vec3 base{std::cos(a) * 5.9f, 1.45f, std::sin(a) * 5.9f};
+          float jit = std::sin(t * 5.1f + float(i) * 2.3f);
+          particles.emit({base.x + jit * 0.12f, base.y, base.z + std::cos(t * 4.3f + float(i)) * 0.1f},
+                         {jit * 0.25f, 0.75f + 0.2f * float(i % 2), 0.15f * jit}, 1.7f, 1.6f,
+                         0xFFFF9A3Cu);
+        }
+      }
       particles.update(dt);
     } else if (!particles.particles.empty()) {
       particles.particles.clear();
@@ -316,8 +374,8 @@ struct Native3DDemo {
     audio.flush(g);
 
     // Bouton MENU de la surcouche (meme rectangle que le HUD).
-    if (g.click() && g.mouseX() >= 8.f && g.mouseX() <= 84.f && g.mouseY() >= 6.f &&
-        g.mouseY() <= 34.f)
+    if (g.click() && g.mouseX() >= 8.f && g.mouseX() <= 100.f && g.mouseY() >= 6.f &&
+        g.mouseY() <= 40.f)
       exitReq = true;
   }
 
@@ -367,6 +425,13 @@ struct Native3DDemo {
     ren.pointLights.clear();
     ren.pointLights.push_back({{2.3f, 1.4f + std::sin(tr * 1.8f * animFactor) * 0.25f, 0.2f},
                                {1.f, 0.68f, 0.30f}, 2.4f, 6.f});
+    // Lueur vacillante des braseros.
+    for (int i = 0; i < 3; ++i) {
+      float a = 6.2831853f * float(i) / 3.f;
+      float flick = 0.88f + 0.12f * std::sin(tr * 7.3f + float(i) * 1.9f) * animFactor;
+      ren.pointLights.push_back({{std::cos(a) * 5.9f, 1.5f, std::sin(a) * 5.9f},
+                                 {1.f, 0.52f, 0.20f}, 2.1f * flick, 6.4f});
+    }
     if (const gpx3::Zone* az = zones.find(zoneIds[std::clamp(activeZone, 0, 2)])) {
       if (az->phase() != gpx3::ZonePhase::Thawed) {
         ren.pointLights.push_back({{az->center.x, 2.2f, az->center.z}, {0.55f, 0.82f, 0.9f},
@@ -382,8 +447,8 @@ struct Native3DDemo {
     floorItem.material.roughnessMap = st.textures ? &floorRough : nullptr;
     floorItem.material.color = st.textures ? 0xFFFFFFFFu : 0xFF5D6878u;
     floorItem.material.filtered = true;
-    floorItem.material.uvScaleU = 4.f;
-    floorItem.material.uvScaleV = 4.f;
+    floorItem.material.uvScaleU = 8.5f;
+    floorItem.material.uvScaleV = 8.5f;
     floorItem.material.roughness = 0.88f;
     floorItem.material.metallic = 0.f;
     floorItem.material.normalStrength = 0.9f;
@@ -455,8 +520,8 @@ struct Native3DDemo {
       DrawItem pillar;
       pillar.mesh = pm;
       float zoneVisual = 1.f, zoneAnim = 1.f;
+      int zi = (i & 1) ? 0 : i / 2;
       if ((i & 1) == 0) {
-        int zi = i / 2;
         if (const gpx3::Zone* z = zones.find(zoneIds[zi])) {
           zoneVisual = gpx3::ZoneSystem::factor(*z, gpx3::ZoneContent::Visual);
           zoneAnim = gpx3::ZoneSystem::factor(*z, gpx3::ZoneContent::Animation);
@@ -486,6 +551,106 @@ struct Native3DDemo {
       pillar.material.normalStrength = 0.85f;
       pillar.material.emissive = 0.18f * (1.f - zoneVisual);
       items.push_back(pillar);
+
+      // Cristaux de glace qui poussent autour du pilier gele.
+      float ice = 1.f - zoneVisual;
+      if (ice > 0.03f) {
+        for (int k = 0; k < 3; ++k) {
+          float ca = 6.2831853f * float(k) / 3.f + float(zi) * 1.1f + tr * 0.25f * zoneAnim;
+          float cr = 0.72f + 0.12f * float(k);
+          float sc = ice * (0.75f + 0.35f * float(k));
+          DrawItem iceItem;
+          iceItem.mesh = &crystal;
+          iceItem.model = Mat4::translation({pos.x + std::cos(ca) * cr, 0.18f * ice,
+                                             pos.z + std::sin(ca) * cr}) *
+                          Mat4::rotationY(ca) * Mat4::rotationZ(0.22f * float(k - 1)) *
+                          Mat4::scale({sc, sc * (1.1f + 0.2f * float(k)), sc});
+          iceItem.material.color = 0xFFC4ECFFu;
+          iceItem.material.roughness = 0.12f;
+          iceItem.material.metallic = 0.22f;
+          iceItem.material.reflectivity = 0.62f;
+          iceItem.material.emissive = 0.24f * ice;
+          iceItem.material.specular = 0.9f;
+          iceItem.castShadow = false;
+          items.push_back(iceItem);
+        }
+      }
+    }
+
+    // Braseros : socle de bronze et flamme emissive animee.
+    for (int i = 0; i < 3; ++i) {
+      float a = 6.2831853f * float(i) / 3.f;
+      float bx = std::cos(a) * 5.9f, bz = std::sin(a) * 5.9f;
+      DrawItem standItem;
+      standItem.mesh = &brazierStand;
+      standItem.model = Mat4::translation({bx, 0.f, bz});
+      standItem.material.color = 0xFF6B5843u;
+      standItem.material.roughness = 0.38f;
+      standItem.material.metallic = 0.68f;
+      standItem.material.reflectivity = 0.35f;
+      standItem.material.texture = st.textures ? &stoneTex : nullptr;
+      standItem.material.filtered = true;
+      standItem.material.uvScaleU = 1.f;
+      standItem.material.uvScaleV = 2.f;
+      standItem.material.normalStrength = 0.5f;
+      items.push_back(standItem);
+      DrawItem flameItem;
+      flameItem.mesh = &gem;
+      float fp = 1.f + 0.14f * std::sin(tr * 6.7f + float(i) * 2.1f) * animFactor;
+      flameItem.model = Mat4::translation({bx, 1.28f + 0.04f * std::sin(tr * 8.1f + float(i)),
+                                           bz}) *
+                        Mat4::rotationY(tr * 0.9f * animFactor + float(i)) *
+                        Mat4::scale({0.42f, 0.56f * fp, 0.42f});
+      flameItem.material.color = 0xFFFFA83Cu;
+      flameItem.material.roughness = 0.35f;
+      flameItem.material.metallic = 0.05f;
+      flameItem.material.emissive = 1.15f;
+      flameItem.castShadow = false;
+      items.push_back(flameItem);
+    }
+
+    // Colonnade ruinee en arriere-plan, fondue dans le brouillard.
+    for (int i = 0; i < 10; ++i) {
+      float a = 0.3141593f + 6.2831853f * float(i) / 10.f;
+      int variant = i % 3;
+      DrawItem ruin;
+      ruin.mesh = &ruinMeshes[size_t(variant)];
+      ruin.model = Mat4::translation({std::cos(a) * 10.8f, 0.f, std::sin(a) * 10.8f}) *
+                   Mat4::rotationY(a * 1.7f);
+      ruin.material.texture = st.textures ? &stoneTex : nullptr;
+      ruin.material.normalMap = st.textures ? &stoneNormal : nullptr;
+      ruin.material.roughnessMap = st.textures ? &stoneRough : nullptr;
+      ruin.material.filtered = true;
+      ruin.material.uvScaleU = 1.3f;
+      ruin.material.uvScaleV = 2.4f;
+      ruin.material.color = 0xFF8D8577u;
+      ruin.material.roughness = 0.86f;
+      ruin.material.metallic = 0.02f;
+      ruin.material.normalStrength = 0.8f;
+      ruin.castShadow = false;
+      items.push_back(ruin);
+    }
+
+    // Chemin Vulkan hors ecran : PBR, ombres, bloom, FXAA, puis copie Canvas.
+    lastBackend = 0;
+    if (st.engine3d != 1) {
+      if (!vkInitTried) {
+        vkInitTried = true;
+        vkReady = vk.init();
+      }
+      if (vkReady) {
+        pyx::Canvas& cv = *g.canvas();
+        if (vk.render(items, cam, light, ren, particles, st.quality, rw, rh, 0xFF0A1114u,
+                      0xFF263238u)) {
+          if (vk.presentFinal(nullptr, 0, 0, cv.w(), cv.h(), cv.data())) {
+            lastBackend = 10;
+            drawHud(g, st, rw, rh, 10, vk.shadowsEnabled());
+            g.drawTouchOverlay();
+            return;
+          }
+          vk.cancelFrame();
+        }
+      }
     }
 
     // Chemin GPU (Android) : shaders PBR, ombres, bloom, FXAA directs.
@@ -500,6 +665,7 @@ struct Native3DDemo {
         g.drawTouchOverlay();
         gpu.drawOverlay(cv);
         g.gpuEnd();
+        lastBackend = backend;
         return;
       }
     }
@@ -537,30 +703,32 @@ struct Native3DDemo {
     const pyx::Color panel = pyx::rgb(10, 14, 18, 205);
     const pyx::Color edge = pyx::rgb(58, 68, 78, 255);
     const pyx::Color accent = pyx::rgb(226, 170, 86, 255);
-    cv.roundRectAA(8, 6, 76, 28, 4, panel);
-    bool hoverMenu = g.mouseX() >= 8.f && g.mouseX() <= 84.f && g.mouseY() >= 6.f &&
-                     g.mouseY() <= 34.f;
-    cv.roundRectStrokeAA(8, 6, 76, 28, 4, 1.5f, hoverMenu ? accent : edge);
-    g.text(22, 15, "MENU", hoverMenu ? accent : pyx::rgb(232, 236, 240), 2);
+    cv.roundRectAA(8, 6, 92, 34, 4, panel);
+    bool hoverMenu = g.mouseX() >= 8.f && g.mouseX() <= 100.f && g.mouseY() >= 6.f &&
+                     g.mouseY() <= 40.f;
+    cv.roundRectStrokeAA(8, 6, 92, 34, 4, 1.5f, hoverMenu ? accent : edge);
+    g.text(24, 14, "MENU", hoverMenu ? accent : pyx::rgb(232, 236, 240), 2);
 
-    cv.roundRectAA(8, 40, 360, 88, 4, panel);
-    cv.roundRectStrokeAA(8, 40, 360, 88, 4, 1.5f, edge);
-    g.text(20, 48, "GPX3D NATIF", pyx::rgb(236, 239, 242), 3);
-    cv.rect(20, 74, 44, 2, accent);
+    cv.roundRectAA(8, 44, 600, 136, 4, panel);
+    cv.roundRectStrokeAA(8, 44, 600, 136, 4, 1.5f, edge);
+    g.text(20, 52, "GPX3D NATIF", pyx::rgb(236, 239, 242), 3);
+    cv.rect(20, 82, 44, 2, accent);
     char info[160];
     std::snprintf(info, sizeof info, "%dx%d  %d TRI  %d APPELS  %d CULL", rw, rh,
                   ren.trianglesDrawn, ren.drawCalls, ren.trianglesCulled);
-    g.text(20, 82, info, pyx::rgb(170, 182, 194), 1);
-    const char* rendu = backend >= 3 ? "GLES3 GPU" : (backend == 2 ? "GLES2 GPU" : "CPU");
+    g.text(20, 90, info, pyx::rgb(186, 196, 206), 2);
+    const char* rendu = backend >= 10 ? "VULKAN GPU" : (backend >= 3 ? "GLES3 GPU"
+                                                       : (backend == 2 ? "GLES2 GPU" : "CPU"));
     char info2[160];
     std::snprintf(info2, sizeof info2, "%s  OMBRES %s  LOD %d%%  %d PARTICULES", rendu,
                   shadowsOn ? "ON" : "OFF", int(st.lod), int(particles.particles.size()));
-    g.text(20, 96, info2, pyx::rgb(170, 182, 194), 1);
+    g.text(20, 112, info2, pyx::rgb(186, 196, 206), 2);
     char info3[128];
     std::snprintf(info3, sizeof info3, "ZONES %d  GELEES %d  CHARGEMENTS %d  FPS %.0f",
                   zones.activeZones(), zones.frozenZones(), zones.loads, double(g.fps()));
-    g.text(20, 110, info3, pyx::rgb(170, 182, 194), 1);
-    g.text(20, 510, "JOYSTICK : CAMERA   A : IMPULSION   B : GELER", pyx::rgb(226, 232, 238), 2);
+    g.text(20, 134, info3, pyx::rgb(186, 196, 206), 2);
+    g.text(20, 504, "JOYSTICK : CAMERA   A : IMPULSION   B : GELER",
+           pyx::rgb(226, 232, 238), 2);
   }
 };
 

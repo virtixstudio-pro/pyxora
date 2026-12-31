@@ -102,6 +102,7 @@ class Canvas {
   int w() const { return w_; }
   int h() const { return h_; }
   const uint32_t* data() const { return px_.data(); }
+  uint32_t* data() { return px_.data(); }
   void put(int x, int y, uint32_t argb) { px_[size_t(y) * w_ + x] = argb; }
   uint32_t get(int x, int y) const { return px_[size_t(y) * w_ + x]; }
 
