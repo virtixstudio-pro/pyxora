@@ -415,3 +415,6 @@ dans la direction visee, vagues d'ennemis, record sauvegarde.
 
 ### Éclairage de ciel (rendu Vulkan)
 `gpx/shaders/vk/scene.frag` calcule l'éclairage ambiant diffus et les reflets à partir d'un ciel procédural (zénith, horizon, sol, soleil) à la place d'un dégradé fixe. Aucune texture ni changement C++. Après toute modification des shaders : `bash tools/gen_vk_shaders.sh` (nécessite `pkg install glslang`).
+
+### Éclairage de ciel (rendu Vulkan)
+`gpx/shaders/vk/scene.frag` calcule l'éclairage ambiant diffus et les reflets à partir d'un ciel procédural (zénith, horizon, sol, soleil) à la place d'un dégradé fixe. Aucune texture ni changement C++. Après toute modification des shaders : `bash tools/gen_vk_shaders.sh` (nécessite `pkg install glslang`).
