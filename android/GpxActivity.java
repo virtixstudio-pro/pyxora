@@ -1,6 +1,7 @@
 // Copyright (c) 2026 VIRTIX STUDIO. Tous droits réservés.
 package com.virtix.gpxgame;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -72,7 +73,7 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
   // Mesures reelles : temperature batterie (C), niveau (%), courant (mA),
   // tension (V), puissance (W). -1 si la valeur n'est pas fournie.
   float[] getDeviceStats() {
-    float[] r = new float[]{-1f, -1f, -1f, 0f, -1f, -1f};
+    float[] r = new float[]{-1f, -1f, -1f, 0f, -1f, -1f, -1f};
     try {
       Intent it = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
       if (it != null) {
@@ -93,6 +94,14 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
       }
     } catch (Exception ignored) {}
     if (r[3] != 0f && r[4] > 0f) r[5] = Math.abs(r[3]) * r[4] / 1000f;
+    try {
+      ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+      if (am != null) {
+        ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(mi);
+        if (mi.totalMem > 0) r[6] = mi.totalMem / (1024f * 1024f);
+      }
+    } catch (Exception ignored) {}
     return r;
   }
   boolean getVolCursor() { return volCursor; }
@@ -212,7 +221,7 @@ public class GpxActivity extends Activity implements SurfaceHolder.Callback {
       int r, total = 0;
       while ((r = in.read(tmp)) > 0) {
         total += r;
-        if (total > 2 * 1024 * 1024) { nativeImportResult(-1, null); return; }
+        if (total > 128 * 1024 * 1024) { nativeImportResult(-1, null); return; }
         out.write(tmp, 0, r);
       }
       nativeImportData(1, out.toByteArray());

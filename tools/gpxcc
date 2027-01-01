@@ -9,7 +9,7 @@ BASE = 0x1000
 ALLOWED_R = {0x00,0x02,0x03,0x04,0x06,0x07,0x08,0x09,0x0A,0x0B,0x0C,0x0D,0x0F,
              0x10,0x11,0x12,0x13,0x18,0x19,0x1A,0x1B,
              0x21,0x23,0x24,0x25,0x26,0x27,0x2A,0x2B,0x34}
-ALLOWED_OP = {1,2,3,4,5,6,7,9,10,11,12,13,14,15,0x1C,0x1F,0x20,0x21,0x23,0x24,0x25,0x28,0x29,0x2A,0x2B,0x2E}
+ALLOWED_OP = {1,2,3,4,5,6,7,9,10,11,12,13,14,15,0x1C,0x1F,0x20,0x21,0x22,0x23,0x24,0x25,0x26,0x28,0x29,0x2A,0x2B,0x2E}
 ALLOWED_REGIMM = {0,1,0x10,0x11}
 ALLOWED_S2 = {0,1,2,4,5,0x20,0x21}
 ALLOWED_S3 = {0,4,0x20}
@@ -33,6 +33,26 @@ def elf_text_range(elf):
             hi = b if hi is None else max(hi, b)
     if lo is None: return 0, 0
     return lo, hi
+
+def elf_alloc_bounds(elf):
+    """Retourne (debut, fin) des sections allouees (texte, donnees, bss)."""
+    d = open(elf, 'rb').read()
+    if d[:4] != b'\x7fELF' or d[4] != 1:
+        raise RuntimeError('ELF32 attendu')
+    shoff = struct.unpack_from('<I', d, 0x20)[0]
+    shentsize, shnum, shstrndx = struct.unpack_from('<HHH', d, 0x2E)
+    lo, hi = None, 0
+    for i in range(shnum):
+        off = shoff + i * shentsize
+        name, typ, flags, addr, offset, size = struct.unpack_from('<IIIIII', d, off)
+        if not (flags & 2):  # SHF_ALLOC
+            continue
+        if size <= 0:
+            continue
+        a, b = addr, addr + size
+        lo = a if lo is None else min(lo, a)
+        hi = max(hi, b)
+    return (lo if lo is not None else BASE), hi
 
 def check_code(elf, code):
     t0, t1 = elf_text_range(elf)
@@ -225,11 +245,16 @@ def main():
     if bad:
         for addr, w, why in bad[:12]:
             sys.stderr.write('INSTRUCTION NON GEREE 0x%04X: %08X (%s)\n' % (addr, w, why))
-        sys.stderr.write('%d instructions non gerees : evitez *, /, %% et les appels indirects.\n' % len(bad))
+        sys.stderr.write('%d instructions non gerees : evitez les appels indirects et le code flottant.\n' % len(bad))
         sys.exit(2)
     if len(code) % 4: code += b'\0' * (4 - len(code) % 4)
-    if len(code) > (768 * 1024):
-        sys.stderr.write('code trop volumineux\n'); sys.exit(1)
+    # Limite large : la VM reserve jusqu'a 12 Go (mmap paresseux), code jusqu'a 32 Mo.
+    if len(code) > (32 * 1024 * 1024):
+        sys.stderr.write('code trop volumineux (32 Mo max)\n'); sys.exit(1)
+    # Verifie que code + donnees + bss tiennent dans la RAM demandee.
+    _, alloc_end = elf_alloc_bounds(elf)
+    need_bytes = max(BASE + len(code), alloc_end) + 65536  # marge de pile
+    need_mb = max(1, (need_bytes + (1 << 20) - 1) // (1 << 20))
     width = a.width if a.width is not None else 0
     height = a.height if a.height is not None else 0
     if a.res:
@@ -237,7 +262,17 @@ def main():
             width, height = [int(v) for v in a.res.lower().split('x', 1)]
         except Exception:
             sys.stderr.write('resolution attendue au format LxH\n'); sys.exit(1)
-    ram = a.ram if a.ram is not None else 0
+    ram_req = a.ram if a.ram is not None else 0
+    if ram_req != 0:
+        if ram_req < 1 or ram_req > 12288:
+            sys.stderr.write('RAM hors limites (1 a 12288 Mo)\n'); sys.exit(1)
+        if ram_req < need_mb:
+            sys.stderr.write('RAM %d Mo insuffisante : %d Mo requis pour code+bss+pile\n' % (ram_req, need_mb))
+            sys.exit(1)
+    if need_mb > 12288:
+        sys.stderr.write('programme trop volumineux : %d Mo de RAM requis (12288 Mo max)\n' % need_mb)
+        sys.exit(1)
+    ram = ram_req if ram_req else (need_mb if need_mb > 1 else 0)
     use_v3 = a.v3 or bool(a.title or a.author or a.logo or a.res) or \
         a.width is not None or a.height is not None or a.ram is not None
     if use_v3:
@@ -245,10 +280,15 @@ def main():
             gpxg = build_v3_gpxg(code, a.title, a.author, a.logo, width, height, ram)
         except Exception as e:
             sys.stderr.write('ERREUR GPXG v3 : %s\n' % e); sys.exit(1)
-        print('format GPXG v3 (metadonnees, logo, resolution, RAM)')
+        print('format GPXG v3 (metadonnees, logo, resolution, RAM %s)' % (('%d Mo' % ram) if ram else 'auto'))
     else:
-        gpxg = b'GPXG' + struct.pack('<HII', 2, BASE, len(code)) + code
-        print('format GPXG v2 (delais de branchement + extensions MIPS32)')
+        if need_mb > 1:
+            # Force v3 pour declarer la RAM necessaire aux gros programmes.
+            gpxg = build_v3_gpxg(code, '', '', '', 0, 0, need_mb)
+            print('format GPXG v3 (RAM %d Mo auto pour programme volumineux)' % need_mb)
+        else:
+            gpxg = b'GPXG' + struct.pack('<HII', 2, BASE, len(code)) + code
+            print('format GPXG v2 (delais de branchement + extensions MIPS32)')
     open(out, 'wb').write(gpxg)
     if a.pack:
         xv = b'XVG1' + struct.pack('<I', len(gpxg)) + gpxg

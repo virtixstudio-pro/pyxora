@@ -886,6 +886,7 @@ struct DeviceStats {
   float currentMa = 0.f;
   float voltageV = -1.f;
   float powerW = -1.f;
+  float totalRamMb = -1.f;  // RAM physique totale de l'appareil
   bool batteryOk = false;
   bool thermalOk = false;
 };
@@ -980,6 +981,20 @@ inline DeviceStats readSysfsTelemetry(const std::string& root = "/sys") {
   } else if (bestAny > -100.0) {
     s.cpuTempC = float(bestAny);
     s.thermalOk = true;
+  }
+  if (root == "/sys") {
+    FILE* f = std::fopen("/proc/meminfo", "r");
+    if (f) {
+      char line[256];
+      while (std::fgets(line, sizeof line, f)) {
+        unsigned long kb = 0;
+        if (std::sscanf(line, "MemTotal: %lu kB", &kb) == 1 && kb > 0) {
+          s.totalRamMb = float(kb / 1024.0);
+          break;
+        }
+      }
+      std::fclose(f);
+    }
   }
   return s;
 }
@@ -1248,6 +1263,7 @@ class Pyxora : public Game {
     if (d.currentMa == 0.f) d.currentMa = fs.currentMa;
     if (d.voltageV < 0.f) d.voltageV = fs.voltageV;
     if (d.powerW < 0.f) d.powerW = fs.powerW;
+    if (d.totalRamMb < 0.f) d.totalRamMb = fs.totalRamMb;
     d.batteryOk = d.batteryOk || fs.batteryOk;
     d.thermalOk = d.thermalOk || fs.thermalOk;
     return d;

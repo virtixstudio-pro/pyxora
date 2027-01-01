@@ -19,6 +19,7 @@
 #include "gpx/library.hpp"
 #include "gpx/runtime.hpp"
 #include "gpx/save.hpp"
+#include "gpxv_demo.hpp"
 #include "pyxora_gpx.hpp"
 #include "pyxora_settings.hpp"
 #include "pyxora_ui.hpp"
@@ -525,7 +526,7 @@ int main() {
   Settings settings;
   settings.load(g, "settings.cfg");
   ensureTree(g);
-  int importedCount = autoImport(g);
+  int importedCount = settings.autoImport ? autoImport(g) : 0;
   std::vector<Recent> recents = loadRecent(g);
   scanLibrary(g, recents);
   saveRecent(g, recents);
@@ -536,6 +537,8 @@ int main() {
   gpx::Vm vm;
   gpx3::Vm vm3;
   gpx::VideoGpx video;
+  gpx::VideoGpx homeVideo;
+  bool homeVideoOk = homeVideo.loadBytes(gpxvDemoVideo());
   bool isVideo = false, isGpx3 = false;
   std::vector<uint8_t> gameBytes, lastBytes = g.readFile(g.dataPath("last_gpx.bin"));
   std::string gameName = "JEU", lastName = g.readText(g.dataPath("last_gpx.txt"));
@@ -543,8 +546,25 @@ int main() {
   bool hasLast = !lastBytes.empty();
   bool loaded = false, importPending = false, showSettings = false, showSaves = false;
   bool detailOpen = false;
+  bool showPerf = false, perfDone = false;
+  double perfLast = 0, perfTime = 0, perfSumFrame = 0, perfSumBusy = 0;
+  double perfMinFrame = 1e9, perfMaxFrame = 0;
+  int perfFrames = 0;
+  float perfScore = 0.f;
+  DeviceStats homeStats;
+  float homeStatsT = 0.f;
   int detailIndex = -1, libCategory = 0;
   int settingsTab = 0, settingsSub = 0, sliderActive = -1;
+  auto resetPerf = [&]() {
+    showPerf = true;
+    perfDone = false;
+    perfLast = g.time();
+    perfTime = perfSumFrame = perfSumBusy = 0.0;
+    perfMinFrame = 1e9;
+    perfMaxFrame = 0.0;
+    perfFrames = 0;
+    perfScore = 0.f;
+  };
   struct SaveView {
     bool valid = false;
     gpx3::SaveSlot slot;
@@ -575,9 +595,15 @@ int main() {
         setStatus("ERREUR: " + why, 4.f);
         return false;
       }
-    } else if (!vm.loadBytes(bytes, &why)) {
-      setStatus("ERREUR: " + why, 4.f);
-      return false;
+    } else {
+      DeviceStats ds = g.deviceStats();
+      int capMb = ds.totalRamMb > 256.f ? std::min(12288, int(ds.totalRamMb)) : 12288;
+      vm.maxAllowedRamMb = uint32_t(capMb);
+      vm.ramOverrideMb = settings.vmRamMb ? uint32_t(std::min(settings.vmRamMb, capMb)) : 0;
+      if (!vm.loadBytes(bytes, &why)) {
+        setStatus("ERREUR: " + why, 4.f);
+        return false;
+      }
     }
     isVideo = vid;
     isGpx3 = g3;
@@ -644,6 +670,26 @@ int main() {
       g.play(makeTone(float(std::clamp(sq.hz, 40, 4000)),
                       std::clamp(sq.ms, 10, 2000) / 1000.f, 0.4f),
              settings.effectiveGain(std::clamp(sq.vol, 0, 100) / 100.f));
+  };
+  // Banque vocale des jeux GPX (syscall 31) : voices/vNN.wav dans les assets.
+  std::vector<Sound> voiceBank(32);
+  std::vector<bool> voiceLoaded(32, false);
+  auto playVoices = [&](const std::vector<int>& list) {
+    for (int id : list) {
+      if (id < 0 || id >= 32) continue;
+      if (!voiceLoaded[id]) {
+        char name[64];
+        std::snprintf(name, sizeof name, "voices/v%02d.wav", id);
+        Sound s = g.loadSound(name);
+        if (!s.valid()) {
+          std::snprintf(name, sizeof name, "assets/voices/v%02d.wav", id);
+          s = g.loadSound(name);
+        }
+        voiceBank[id] = std::move(s);
+        voiceLoaded[id] = true;
+      }
+      if (voiceBank[id].valid()) g.play(voiceBank[id], 1.0f);
+    }
   };
   gpx3::SaveIo saveIo;
   saveIo.read = [&](const std::string& p) { return g.readFile(p); };
@@ -756,10 +802,32 @@ int main() {
     }
     focusFrame(g);
     if (statusT > 0) statusT -= dt;
+    if (homeStatsT > 0.f) homeStatsT -= dt;
+    if (homeStatsT <= 0.f) { homeStats = g.deviceStats(); homeStatsT = 0.5f; }
+    if (!loaded) homeVideo.update(dt);
     pollImport();
+    if (showPerf && !perfDone) {
+      double now = g.time();
+      double rdt = std::clamp(now - perfLast, 0.0, 0.25);
+      perfLast = now;
+      perfTime += rdt;
+      perfFrames++;
+      perfSumFrame += double(g.frameMs());
+      perfSumBusy += double(g.presentMs());
+      perfMinFrame = std::min(perfMinFrame, double(g.frameMs()));
+      perfMaxFrame = std::max(perfMaxFrame, double(g.frameMs()));
+      if (perfTime >= 6.0) {
+        perfDone = true;
+        double avgFps = perfFrames / std::max(0.001, perfTime);
+        double avgBusy = perfSumBusy / std::max(1, perfFrames);
+        double target = settings.fpsLimit > 0 ? double(settings.fpsLimit) : 120.0;
+        double ratio = std::clamp(avgFps / target, 0.0, 1.0);
+        perfScore = float(std::clamp(ratio * 70.0 + std::clamp(30.0 - avgBusy * 1.5, 0.0, 30.0), 0.0, 100.0));
+      }
+    }
 
     g.clear(ui::bg);
-    const bool overlay = showSettings || showSaves || detailOpen;
+    const bool overlay = showSettings || showSaves || detailOpen || showPerf;
     bool testSound = false, settingsChanged = false, closeSettings = false;
 
     if (!loaded) {
@@ -785,28 +853,63 @@ int main() {
         settingsTab = 0;
         settingsSub = 0;
       }
-      if (statusT > 0) g.text(56, 462, truncateText(status, 42), ui::accent, 2);
+      if (flatButton(g, "TEST DE PERFORMANCE", 56, 306, 310, 42) && !overlay) {
+        resetPerf();
+      }
+      // Section performance en direct : cadence et capteurs de l'appareil.
+      g.text(56, 360, "PERFORMANCE EN DIRECT", ui::accent, 2);
+      {
+        char pb[80];
+        std::snprintf(pb, sizeof pb, "FPS  %.0f   IMAGE  %.1f MS", double(g.fps()), double(g.frameMs()));
+        g.text(56, 384, pb, ui::text, 2);
+        if (homeStats.batteryTempC > -40.f) {
+          std::snprintf(pb, sizeof pb, "TEMPERATURE  %.1f C", double(homeStats.batteryTempC));
+          g.text(56, 406, pb, ui::dim, 2);
+        } else g.text(56, 406, "TEMPERATURE  N/D", ui::dim, 2);
+        if (homeStats.batteryPct >= 0.f) {
+          std::snprintf(pb, sizeof pb, "BATTERIE  %.0f %%", double(homeStats.batteryPct));
+          g.text(56, 428, pb, ui::dim, 2);
+        } else g.text(56, 428, "BATTERIE  N/D", ui::dim, 2);
+        if (homeStats.currentMa != 0.f) {
+          std::snprintf(pb, sizeof pb, "COURANT  %.0f MA", double(homeStats.currentMa));
+          g.text(56, 450, pb, ui::dim, 2);
+        } else g.text(56, 450, "COURANT  N/D", ui::dim, 2);
+        if (homeStats.totalRamMb > 0.f) {
+          std::snprintf(pb, sizeof pb, "RAM APPAREIL  %.1f GO", double(homeStats.totalRamMb / 1024.f));
+          g.text(56, 472, pb, ui::dim, 2);
+        }
+      }
+      if (statusT > 0) g.text(56, 508, truncateText(status, 42), ui::accent, 2);
+
+      // Video demo GPXV en haut a droite de la section performance.
+      if (homeVideoOk) {
+        const int vx = 628, vy = 6;
+        cv.roundRectAA(vx - 4, vy - 4, 328, 188, 4, rgb(14, 17, 21, 220));
+        cv.roundRectStrokeAA(vx - 4, vy - 4, 328, 188, 4, 1.f, ui::line);
+        homeVideo.draw(*g.canvas(), vx, vy, 1, true, false);
+        g.text(vx + 6, vy + 4, "DEMO GPXV", ui::text, 2);
+      }
 
       // Bibliotheque : panneau translucide sur l'animation de fond.
-      cv.roundRectAA(384, 92, 544, 420, 4, rgb(14, 17, 21, 190));
-      cv.roundRectStrokeAA(384, 92, 544, 420, 4, 1.f, rgb(46, 52, 59, 220));
+      cv.roundRectAA(384, 200, 544, 326, 4, rgb(14, 17, 21, 190));
+      cv.roundRectStrokeAA(384, 200, 544, 326, 4, 1.f, rgb(46, 52, 59, 220));
       std::vector<std::string> cats{"TOUS"};
       for (const LibEntry& e : library) {
         if (std::find(cats.begin(), cats.end(), e.info.category) == cats.end())
           cats.push_back(e.info.category);
       }
       if (libCategory < 0 || libCategory >= int(cats.size())) libCategory = 0;
-      g.text(404, 108, "BIBLIOTHEQUE " + std::to_string(library.size()), ui::dim, 2);
-      if (flatButton(g, truncateText(cats[size_t(libCategory)], 12), 744, 102, 160, 30, false,
+      g.text(404, 216, "BIBLIOTHEQUE " + std::to_string(library.size()), ui::dim, 2);
+      if (flatButton(g, truncateText(cats[size_t(libCategory)], 12), 744, 208, 160, 28, false,
                      false, 2) &&
           !overlay) {
         libCategory = (libCategory + 1) % int(cats.size());
       }
       int shown = 0;
-      for (size_t ei = 0; ei < library.size() && shown < 6; ++ei) {
+      for (size_t ei = 0; ei < library.size() && shown < 5; ++ei) {
         const LibEntry& e = library[ei];
         if (libCategory > 0 && e.info.category != cats[size_t(libCategory)]) continue;
-        float y = 144.f + shown * 60.f;
+        float y = 244.f + shown * 56.f;
         Rect card{400.f, y, 512.f, 54.f};
         bool sur = card.contains(g.mouseX(), g.mouseY()) && !overlay;
         cv.roundRectAA(400, y, 512, 54, 4, sur ? ui::surface3 : ui::surface2);
@@ -836,10 +939,10 @@ int main() {
         ++shown;
       }
       if (library.empty()) {
-        g.text(404, 152, "AUCUN JEU INSTALLE", ui::dim, 2);
-        g.text(404, 180, "CHARGER UN JEU OU IMPORTER UN .GPX3", ui::dim, 2);
+        g.text(404, 260, "AUCUN JEU INSTALLE", ui::dim, 2);
+        g.text(404, 288, "CHARGER UN JEU OU IMPORTER UN .GPX3", ui::dim, 2);
       } else if (shown == 0) {
-        g.text(404, 152, "AUCUN JEU DANS CETTE CATEGORIE", ui::dim, 2);
+        g.text(404, 260, "AUCUN JEU DANS CETTE CATEGORIE", ui::dim, 2);
       }
 
     } else {
@@ -869,10 +972,13 @@ int main() {
             }
           }
         } else if (!vm.exited && vm.err.empty()) {
+          vm.clockMs = uint32_t(g.time() * 1000.0);
           for (int i = 0; i < settings.speed; ++i) {
             if (!vm.runFrame(mask)) break;
             playSounds(vm.sounds);
             vm.sounds.clear();
+            playVoices(vm.voices);
+            vm.voices.clear();
             if (vm.exited) break;
           }
         }
@@ -891,28 +997,30 @@ int main() {
       else vm.draw(*g.canvas(), 0, 0, 3, settings.smooth, settings.scanlines);
 
       // Barre de jeu sobre, alignee sur le HUD 3D.
-      if (flatButton(g, "MENU", 8, 6, 76, 28, false, false, 2) && !overlay) {
-        showSettings = true;
-        settingsTab = 0;
-        settingsSub = 0;
-      }
-      if (!overlay && flatButton(g, "PAUSE", 90, 6, 80, 28, false, false, 2)) {
-        showSettings = true;
-        settingsTab = 0;
-        settingsSub = 0;
-      }
-      if (!overlay && !isVideo) {
-        if (flatButton(g, "SAUVER", 176, 6, 84, 28, false, false, 2))
-          setStatus(doSave(1) ? "SLOT 1 SAUVE" : "ECHEC SAUVEGARDE");
-        if (flatButton(g, "SAVES", 266, 6, 80, 28, false, false, 2)) {
-          refreshSaves();
-          showSaves = true;
+      if (settings.showGameBar) {
+        if (flatButton(g, "MENU", 8, 6, 76, 28, false, false, 2) && !overlay) {
+          showSettings = true;
+          settingsTab = 0;
+          settingsSub = 0;
         }
-        if (flatButton(g, "PHOTO", 352, 6, 80, 28, false, false, 2)) {
-          std::string sp = libPath(g, "screens/gpx_" + std::to_string(long(time(nullptr))) + ".bmp");
-          setStatus(saveBmp(g, sp, currentFrame(), gpx::GW, gpx::GH, settings.photoScale)
-                        ? "PHOTO ENREGISTREE"
-                        : "ECHEC PHOTO");
+        if (!overlay && flatButton(g, "PAUSE", 90, 6, 80, 28, false, false, 2)) {
+          showSettings = true;
+          settingsTab = 0;
+          settingsSub = 0;
+        }
+        if (!overlay && !isVideo) {
+          if (flatButton(g, "SAUVER", 176, 6, 84, 28, false, false, 2))
+            setStatus(doSave(1) ? "SLOT 1 SAUVE" : "ECHEC SAUVEGARDE");
+          if (flatButton(g, "SAVES", 266, 6, 80, 28, false, false, 2)) {
+            refreshSaves();
+            showSaves = true;
+          }
+          if (flatButton(g, "PHOTO", 352, 6, 80, 28, false, false, 2)) {
+            std::string sp = libPath(g, "screens/gpx_" + std::to_string(long(time(nullptr))) + ".bmp");
+            setStatus(saveBmp(g, sp, currentFrame(), gpx::GW, gpx::GH, settings.photoScale)
+                          ? "PHOTO ENREGISTREE"
+                          : "ECHEC PHOTO");
+          }
         }
       }
       if (statusT > 0) g.text(444, 13, truncateText(status, 30), ui::accent, 2);
@@ -1190,6 +1298,8 @@ int main() {
         if (uiToggle(g, cx, y, cw, "LISSAGE 2D", settings.smooth)) settingsChanged = true;
         y += 38.f;
         if (uiToggle(g, cx, y, cw, "LIGNES DE BALAYAGE", settings.scanlines)) settingsChanged = true;
+        y += 38.f;
+        if (uiToggle(g, cx, y, cw, "BARRE DE JEU EN JEU", settings.showGameBar)) settingsChanged = true;
       } else if (settingsTab == 2) {
         uiSection(g, cx, y, cw, "CONTROLES TACTILES");
         y += 24.f;
@@ -1244,6 +1354,45 @@ int main() {
           settingsChanged = true;
         }
         y += 40.f;
+        uiSection(g, cx, y, cw, "BIBLIOTHEQUE");
+        y += 24.f;
+        if (uiToggle(g, cx, y, cw, "IMPORT AUTOMATIQUE AU DEMARRAGE", settings.autoImport))
+          settingsChanged = true;
+        y += 38.f;
+        {
+          static const int ramOpt[5] = {0, 2048, 4096, 8192, 12288};
+          static const char* ramLbl[5] = {"AUTO", "2 GO", "4 GO", "8 GO", "12 GO"};
+          int idx = 0;
+          for (int i = 0; i < 5; ++i) if (ramOpt[i] == settings.vmRamMb) idx = i;
+          std::string lbl = std::string("RAM VM  ") + ramLbl[idx];
+          if (flatButton(g, lbl, cx, y, cw, 32)) {
+            int next = (idx + 1) % 5;
+            DeviceStats hs = g.deviceStats();
+            int want = ramOpt[next];
+            if (want > 0 && hs.totalRamMb > 0.f && float(want) > hs.totalRamMb)
+              want = int(hs.totalRamMb) >= 2048 ? (int(hs.totalRamMb) / 1024) * 1024 : 2048;
+            settings.vmRamMb = want;
+            settingsChanged = true;
+          }
+          y += 38.f;
+        }
+        if (flatButton(g, "PERFORMANCE", cx, y, 180, 34)) {
+          closeSettings = true;
+          resetPerf();
+        }
+        if (flatButton(g, "RESCANNER", cx + 194, y, 180, 34)) {
+          int n = autoImport(g);
+          scanLibrary(g, recents);
+          saveRecent(g, recents);
+          refreshLibrary(g, library);
+          setStatus(n > 0 ? std::to_string(n) + " JEU(X) IMPORTE(S)" : "AUCUN NOUVEAU JEU", 3.f);
+        }
+        if (flatButton(g, "HISTORIQUE", cx + 388, y, 180, 34)) {
+          recents.clear();
+          saveRecent(g, recents);
+          setStatus("HISTORIQUE EFFACE", 3.f);
+        }
+        y += 44.f;
         uiSection(g, cx, y, cw, "MAINTENANCE");
         y += 24.f;
         if (flatButton(g, "REINITIALISER LES REGLAGES", cx, y, 280, 34)) {
@@ -1268,6 +1417,116 @@ int main() {
         settingsChanged = false;
         settingsDirty = true;
         settingsSaveT = 0.6f;
+      }
+    }
+
+    // ------------------------------------------------------- Test de performance
+    if (showPerf) {
+      Canvas& cv = *g.canvas();
+      g.clear(rgb(8, 10, 14));
+      const float t = g.time();
+      // Charge graphique animee : rectangles arrondis, lignes et cercles.
+      for (int i = 0; i < 90; ++i) {
+        float fx = float((i * 137) % 960);
+        float fy = float((i * 71) % 540);
+        float ph = t * (0.7f + float(i % 7) * 0.13f);
+        float x = std::fmod(fx + ph * (28.f + float(i % 5) * 9.f), 1020.f) - 30.f;
+        float y = std::fmod(fy + std::sin(ph + float(i)) * 28.f + 570.f, 580.f) - 20.f;
+        int c = 28 + (i % 5) * 12;
+        cv.roundRectAA(x, y, 46.f + float(i % 4) * 12.f, 20.f + float(i % 3) * 7.f, 6.f,
+                       rgb(c, c + 8, c + 16, 190));
+        cv.roundRectStrokeAA(x, y, 46.f + float(i % 4) * 12.f, 20.f + float(i % 3) * 7.f, 6.f,
+                             1.f, rgb(226, 170, 86, 80));
+      }
+      for (int i = 0; i < 48; ++i) {
+        float a = float(i) * 0.1309f + t * 0.55f;
+        float x0 = 740.f + std::cos(a) * (40.f + float(i % 6) * 26.f);
+        float y0 = 330.f + std::sin(a * 1.3f) * (30.f + float(i % 5) * 22.f);
+        g.line(480.f, 270.f, x0, y0, rgb(70, 86, 104, 95));
+      }
+      for (int i = 0; i < 26; ++i) {
+        float a = float(i) * 0.2417f + t * 0.9f;
+        cv.circleAA(740.f + std::cos(a) * 160.f, 330.f + std::sin(a * 1.7f) * 82.f,
+                    4.f + float(i % 4), rgb(226, 170, 86, 140));
+      }
+      uiPanel(g, 34, 34, 892, 472, 236);
+      g.text(58, 50, "TEST DE PERFORMANCE", ui::text, 3);
+      cv.rect(58, 80, 56, 2, ui::accent);
+      if (perfDone) {
+        if (flatButton(g, "RELANCER", 58, 448, 160, 36, true)) resetPerf();
+        if (flatButton(g, "RETOUR", 232, 448, 140, 36)) {
+          showPerf = false;
+          setStatus("TEST DE PERFORMANCE TERMINE", 2.5f);
+        }
+      } else {
+        g.text(58, 448, "MESURE EN COURS ...", ui::accent, 2);
+      }
+
+      double avgFps = perfFrames / std::max(0.001, perfTime);
+      double avgFrame = perfSumFrame / std::max(1, perfFrames);
+      double avgBusy = perfSumBusy / std::max(1, perfFrames);
+      float prog = float(std::clamp(perfTime / 6.0, 0.0, 1.0));
+      g.text(58, 98, perfDone ? "RESULTATS" : "MESURE EN COURS", ui::dim, 2);
+      cv.roundRectAA(58, 122, 360, 8, 4, rgb(42, 48, 56));
+      if (prog > 0.005f) cv.roundRectAA(58, 122, 360.f * prog, 8, 4, ui::accent);
+
+      char buf[96];
+      std::snprintf(buf, sizeof buf, "FPS MOYEN  %.1f", avgFps);
+      g.text(58, 146, buf, ui::text, 2);
+      std::snprintf(buf, sizeof buf, "FPS MIN / MAX  %.1f / %.1f", 1000.0 / std::max(0.01, perfMaxFrame),
+                    1000.0 / std::max(0.01, perfMinFrame));
+      g.text(58, 170, buf, ui::dim, 2);
+      std::snprintf(buf, sizeof buf, "TEMPS IMAGE  %.2f MS", avgFrame);
+      g.text(58, 194, buf, ui::dim, 2);
+      std::snprintf(buf, sizeof buf, "TEMPS RENDU  %.2f MS", avgBusy);
+      g.text(58, 218, buf, ui::dim, 2);
+      std::snprintf(buf, sizeof buf, "IMAGES  %d  /  %.1F S", perfFrames, perfTime);
+      g.text(58, 242, buf, ui::dim, 2);
+
+      DeviceStats ds = g.deviceStats();
+      g.text(58, 276, "APPAREIL", ui::accent, 2);
+      if (ds.batteryPct >= 0.f) {
+        std::snprintf(buf, sizeof buf, "BATTERIE  %.0f %%", double(ds.batteryPct));
+        g.text(58, 300, buf, ui::text, 2);
+      } else g.text(58, 300, "BATTERIE  N/D", ui::dim, 2);
+      if (ds.batteryTempC > -40.f) {
+        std::snprintf(buf, sizeof buf, "TEMPERATURE  %.1f C", double(ds.batteryTempC));
+        g.text(58, 324, buf, ui::text, 2);
+      } else g.text(58, 324, "TEMPERATURE  N/D", ui::dim, 2);
+      if (ds.currentMa != 0.f) {
+        std::snprintf(buf, sizeof buf, "COURANT  %.0f MA", double(ds.currentMa));
+        g.text(58, 348, buf, ui::text, 2);
+      } else g.text(58, 348, "COURANT  N/D", ui::dim, 2);
+      if (ds.powerW >= 0.f) {
+        std::snprintf(buf, sizeof buf, "PUISSANCE  %.2f W", double(ds.powerW));
+        g.text(58, 372, buf, ui::text, 2);
+      } else g.text(58, 372, "PUISSANCE  N/D", ui::dim, 2);
+
+      g.text(470, 98, "CONFIGURATION", ui::dim, 2);
+      std::snprintf(buf, sizeof buf, "ECRAN  %d X %d", g.width(), g.height());
+      g.text(470, 122, buf, ui::text, 2);
+      std::snprintf(buf, sizeof buf, "LIMITE  %s", settings.fpsLimit > 0 ? (std::to_string(settings.fpsLimit) + " FPS").c_str() : "ILLIMITEE");
+      g.text(470, 146, buf, ui::text, 2);
+      g.text(470, 170, std::string("VSYNC  ") + (settings.vsync ? "OUI" : "NON"), ui::text, 2);
+      static const char* qn[3] = {"ECONOMIE", "EQUILIBRE", "ULTRA"};
+      g.text(470, 194, std::string("PROFIL  ") + qn[std::clamp(settings.quality, 0, 2)], ui::text, 2);
+      g.text(470, 218, std::string("LISSAGE  ") + (settings.smooth ? "OUI" : "NON"), ui::text, 2);
+
+      if (perfDone) {
+        g.text(470, 262, "NOTE", ui::accent, 2);
+        std::snprintf(buf, sizeof buf, "%.0f / 100", double(perfScore));
+        g.text(470, 286, buf, ui::text, 4);
+        const char* verdict = perfScore >= 85.f ? "EXCELLENT" : perfScore >= 70.f ? "BON" :
+                              perfScore >= 50.f ? "MOYEN" : "FAIBLE";
+        Color vc = perfScore >= 85.f ? ui::ok : (perfScore >= 70.f ? ui::accent :
+                   (perfScore >= 50.f ? ui::text : ui::danger));
+        g.text(470, 332, verdict, vc, 3);
+        g.text(470, 370, "NOTE = CADENCE + COUT DE RENDU", ui::dim, 2);
+        g.text(470, 394, "MESURE REELLE DE L'APPLICATION", ui::dim, 2);
+      } else {
+        g.text(470, 262, "LE TEST DURE 6 SECONDES", ui::dim, 2);
+        g.text(470, 286, "CHARGE GRAPHIQUE + MESURES", ui::dim, 2);
+        g.text(470, 310, "FPS, TEMPS, BATTERIE, TEMPERATURE", ui::dim, 2);
       }
     }
 

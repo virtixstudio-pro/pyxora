@@ -12,8 +12,13 @@
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <new>
+#include <stdexcept>
 #include <string>
 #include <vector>
+#if defined(__unix__) || defined(__APPLE__) || defined(__ANDROID__)
+#include <sys/mman.h>
+#endif
 
 #include "pyxora.hpp"
 #include "gpx/gpxg_header.hpp"
@@ -21,7 +26,78 @@
 namespace gpx {
 
 constexpr uint32_t BASE = 0x1000, MEMSZ = 1u << 20;
+// RAM VM declaree : jusqu'a 12 Go, reservee paresseusement (mmap) selon l'appareil.
+// La VM MIPS32 reste adressable sur 32 bits : la fenetre invitee utile est plafonnee
+// juste sous 4 Go ; au-dela, la reservation host ne peut pas etre adressee directement.
+constexpr uint64_t MAX_MEM_BYTES = 12ull << 30;
+constexpr uint32_t MAX_GUEST_BYTES = 0xFFF00000u;
 constexpr int GW = 320, GH = 180;
+
+// Memoire de la VM : vecteur classique pour les petites tailles, mmap paresseux
+// (MAP_NORESERVE) pour les grosses RAM demandees en GPXG v3.
+struct VmMemory {
+  uint8_t* p = nullptr;
+  size_t n = 0;
+  bool mapped = false;
+  VmMemory() {}
+  VmMemory(size_t count, uint8_t v) {
+    if (!assign(count, v)) throw std::bad_alloc();
+  }
+  VmMemory(const VmMemory&) = delete;
+  VmMemory& operator=(const VmMemory&) = delete;
+  ~VmMemory() { release(); }
+  void release() {
+    if (!p) return;
+#if defined(__unix__) || defined(__APPLE__) || defined(__ANDROID__)
+    if (mapped) munmap(p, n);
+    else
+#endif
+      delete[] p;
+    p = nullptr;
+    n = 0;
+    mapped = false;
+  }
+  bool assign(size_t count, uint8_t v) {
+    release();
+    if (count == 0) return true;
+#if defined(__unix__) || defined(__APPLE__) || defined(__ANDROID__)
+    if (count >= (64u << 20)) {
+      int flags = MAP_PRIVATE;
+#ifdef MAP_ANONYMOUS
+      flags |= MAP_ANONYMOUS;
+#else
+      flags |= MAP_ANON;
+#endif
+#ifdef MAP_NORESERVE
+      flags |= MAP_NORESERVE;
+#endif
+      void* m = mmap(nullptr, count, PROT_READ | PROT_WRITE, flags, -1, 0);
+      if (m != MAP_FAILED) {
+        p = static_cast<uint8_t*>(m);
+        n = count;
+        mapped = true;
+        if (v) std::memset(p, v, n);
+        return true;
+      }
+    }
+#endif
+    p = new (std::nothrow) uint8_t[count];
+    if (!p) return false;
+    n = count;
+    mapped = false;
+    std::memset(p, v, n);
+    return true;
+  }
+  size_t size() const { return n; }
+  uint8_t* data() { return p; }
+  const uint8_t* data() const { return p; }
+  uint8_t& operator[](size_t i) { return p[i]; }
+  const uint8_t& operator[](size_t i) const { return p[i]; }
+  uint8_t* begin() { return p; }
+  uint8_t* end() { return p + n; }
+  const uint8_t* begin() const { return p; }
+  const uint8_t* end() const { return p + n; }
+};
 
 inline uint32_t rd32le(const uint8_t* p) {
   return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
@@ -312,7 +388,11 @@ inline void drawFrameBuffer(const uint32_t* buf, pyx::Canvas& cv, int ox, int oy
     }
 }
 struct Vm {
-  std::vector<uint8_t> mem;
+  VmMemory mem;
+  uint32_t guestLimit = MEMSZ;
+  uint32_t clockMs = 0;      // horloge fournie par l'hote (syscall 32)
+  uint32_t ramOverrideMb = 0; // 0 = RAM demandee par l'en-tete GPXG
+  uint32_t maxAllowedRamMb = 0; // plafond selon la RAM de l'appareil (0 = 12 Go)
   std::vector<uint32_t> fb;
   uint32_t r[32] = {};
   uint32_t hi = 0, lo = 0;  // registres HI/LO (mul, div, mfhi/mflo)
@@ -331,6 +411,7 @@ struct Vm {
   uint32_t input = 0;
   std::vector<uint8_t> saveState() const {
     std::vector<uint8_t> o;
+    if (mem.size() > (64u << 20)) return o;
     auto p32 = [&](uint32_t v) { for (int i = 0; i < 4; i++) o.push_back(uint8_t(v >> (8 * i))); };
     p32(0x53585047u);
     for (int i = 0; i < 32; i++) p32(r[i]);
@@ -341,7 +422,7 @@ struct Vm {
   }
   bool loadState(const std::vector<uint8_t>& in) {
     const size_t head = 4 * (1 + 32 + 6 + 5);
-    if (in.size() != head + mem.size()) return false;
+    if (mem.size() > (64u << 20) || in.size() != head + mem.size()) return false;
     size_t k = 0;
     auto g32 = [&]() { uint32_t v = 0; for (int i = 0; i < 4; i++) v |= uint32_t(in[k++]) << (8 * i); return v; };
     if (g32() != 0x53585047u) return false;
@@ -355,10 +436,24 @@ struct Vm {
     return true;
   }
   std::string savePath;  // chemin de sauvegarde (vide = aucune)
+  std::vector<int> voices;  // demandes de voix (syscall 31) : id de banque vocale
 
-  Vm() : mem(MEMSZ, 0), fb(size_t(GW * GH), 0xFF000000u) {}
-  void reset() {
-    std::fill(mem.begin(), mem.end(), 0);
+  Vm() : mem(MEMSZ, 0), fb(size_t(GW * GH), 0xFF000000u) { guestLimit = MEMSZ; }
+  // Reserve la RAM demandee de facon paresseuse ; si l'hote refuse une taille
+  // (appareil 32 bits, limites d'adressage), retombe par paliers jusqu'a un
+  // espace adressable par la VM MIPS32.
+  bool tryReset(size_t bytes = 0) {
+    size_t want = bytes ? bytes : mem.size();
+    if (want == 0) want = MEMSZ;
+    bool ok = false;
+    while (want >= MEMSZ) {
+      if (mem.assign(want, 0)) { ok = true; break; }
+      if (want == MEMSZ) break;
+      want = (want / 2) & ~size_t(4095u);
+      if (want < MEMSZ) want = MEMSZ;
+    }
+    if (!ok) return false;
+    guestLimit = uint32_t(std::min<uint64_t>(mem.size(), MAX_GUEST_BYTES));
     std::fill(fb.begin(), fb.end(), 0xFF000000u);
     std::memset(r, 0, sizeof r);
     hi = lo = 0;
@@ -372,11 +467,19 @@ struct Vm {
     header = GpxgHeader();
     err.clear();
     errAddr = 0;
+    sounds.clear();
+    voices.clear();
+    return true;
+  }
+  void reset(size_t bytes = 0) {
+    if (!tryReset(bytes)) throw std::bad_alloc();
   }
   void fail(const char* msg, uint32_t a) {
     if (err.empty()) { err = msg; errAddr = a; }
   }
-  bool inRange(uint32_t a, uint32_t n) const { return a + n >= a && a + n <= MEMSZ; }
+  bool inRange(uint32_t a, uint32_t n) const {
+    return a + n >= a && uint64_t(a) + uint64_t(n) <= uint64_t(guestLimit);
+  }
   struct SndReq { int hz, ms, vol; };
   std::vector<SndReq> sounds;
   void gpxLine(int x0, int y0, int x1, int y1) {
@@ -431,7 +534,7 @@ struct Vm {
     cr = sr; cg = sg; cb = sb;
   }
   uint32_t gpxSaveLoad(uint32_t a, uint32_t n) {
-    n = std::min<uint32_t>(n, 4096);
+    n = std::min<uint32_t>(n, 65536);
     if (n == 0 || savePath.empty() || !inRange(a, n)) return 0;
     std::ifstream f(savePath, std::ios::binary);
     if (!f) return 0;
@@ -439,7 +542,7 @@ struct Vm {
     return uint32_t(f.gcount());
   }
   uint32_t gpxSaveWrite(uint32_t a, uint32_t n) {
-    n = std::min<uint32_t>(n, 4096);
+    n = std::min<uint32_t>(n, 65536);
     if (n == 0 || savePath.empty() || !inRange(a, n)) return 0;
     std::ofstream f(savePath, std::ios::binary | std::ios::trunc);
     if (!f) return 0;
@@ -474,18 +577,37 @@ struct Vm {
     mem[a + 1] = uint8_t(v >> 8);
   }
   bool loadBytes(const std::vector<uint8_t>& file, std::string* why = nullptr) {
-    reset();
     std::vector<uint8_t> raw;
-    if (!unwrapGpx(file, raw, why)) return false;
+    if (!unwrapGpx(file, raw, why)) { reset(); return false; }
     GpxgHeader h;
     std::string hdrErr;
     if (!parseGpxgHeader(raw, h, &hdrErr)) {
+      reset();
       fail(hdrErr.c_str(), 0);
       if (why) *why = err;
       return false;
     }
-    if (h.codeSize > MEMSZ - BASE) {
+    uint64_t need = uint64_t(BASE) + uint64_t(h.codeSize);
+    if (need > MAX_MEM_BYTES) {
+      reset();
       fail("EN-TETE GPXG INVALIDE", h.entry);
+      if (why) *why = err;
+      return false;
+    }
+    // RAM demandee en v3 (ramMb) ou choisie par l'hote (ramOverrideMb), jusqu'a 12 Go.
+    uint64_t wantMb = ramOverrideMb ? uint64_t(ramOverrideMb) : uint64_t(h.ramMb ? h.ramMb : 1);
+    if (maxAllowedRamMb && wantMb > maxAllowedRamMb) wantMb = maxAllowedRamMb;
+    uint64_t needMb = (need + (1u << 20) - 1u) >> 20;
+    if (wantMb < needMb) wantMb = needMb;
+    uint64_t want = wantMb << 20;
+    if (want < MEMSZ) want = MEMSZ;
+    if (want > MAX_MEM_BYTES) want = MAX_MEM_BYTES;
+    if (want < need) want = need;
+    want = (want + 4095u) & ~uint64_t(4095u);
+    if (want > MAX_MEM_BYTES) want = MAX_MEM_BYTES;
+    if (!tryReset(size_t(want)) ||
+        uint64_t(h.codeSize) + BASE > uint64_t(guestLimit)) {
+      fail("MEMOIRE INSUFFISANTE OU EN-TETE GPXG INVALIDE", h.entry);
       if (why) *why = err;
       return false;
     }
@@ -494,7 +616,7 @@ struct Vm {
     header = h;
     std::memcpy(&mem[BASE], raw.data() + h.codeOffset, h.codeSize);
     pc = h.entry;
-    r[29] = MEMSZ;
+    r[29] = guestLimit;
     return true;
   }
   void setPx(int x, int y, uint32_t col) {
@@ -518,7 +640,9 @@ struct Vm {
       case 14: gpxCircle(int(r[4]), int(r[5]), int(r[6])); break;
       case 20: r[2] = gpxSaveLoad(r[4], r[5]); break;
       case 21: r[2] = gpxSaveWrite(r[4], r[5]); break;
-      case 30: if (sounds.size() < 8) sounds.push_back({int(r[4]), int(r[5]), int(r[6])}); break;
+      case 30: if (sounds.size() < 32) sounds.push_back({int(r[4]), int(r[5]), int(r[6])}); break;
+      case 31: if (voices.size() < 16) voices.push_back(int(r[4])); break;
+      case 32: r[2] = clockMs; break;
       case 4: r[2] = headless ? (2u | ((frame % 45 == 0) ? 4u : 0u)) : (input | 0u); break;
       case 5: {
         uint32_t col = 0xFF000000u | (uint32_t(cr) << 16) | (uint32_t(cg) << 8) | cb;
@@ -614,8 +738,22 @@ struct Vm {
       case 0x20: r[rt] = uint32_t(int32_t(int8_t(rd8(r[rs] + uint32_t(imm))))); break;
       case 0x21: r[rt] = uint32_t(int32_t(int16_t(rd16(r[rs] + uint32_t(imm))))); break;
       case 0x23: r[rt] = rd32(r[rs] + uint32_t(imm)); break;
+      case 0x22: {  // LWL : partie gauche d'un mot non aligne (petit-boutiste)
+        uint32_t a = r[rs] + uint32_t(imm), al = a & ~3u, k = a & 3u;
+        uint32_t w = rd32(al), sh = 8u * (3u - k);
+        uint32_t mask = (k == 3u ? 0xFFFFFFFFu : ((1u << (8u * (k + 1u))) - 1u) << sh);
+        r[rt] = (r[rt] & ~mask) | ((w << sh) & mask);
+        break;
+      }
       case 0x24: r[rt] = rd8(r[rs] + uint32_t(imm)); break;
       case 0x25: r[rt] = rd16(r[rs] + uint32_t(imm)); break;
+      case 0x26: {  // LWR : partie droite d'un mot non aligne (petit-boutiste)
+        uint32_t a = r[rs] + uint32_t(imm), al = a & ~3u, k = a & 3u;
+        uint32_t w = rd32(al), sh = 8u * k;
+        uint32_t mask = sh ? (0xFFFFFFFFu >> sh) : 0xFFFFFFFFu;
+        r[rt] = (r[rt] & ~mask) | ((w >> sh) & mask);
+        break;
+      }
       case 0x28: wr8(r[rs] + uint32_t(imm), uint8_t(r[rt])); break;
       case 0x29: wr16(r[rs] + uint32_t(imm), uint16_t(r[rt])); break;
       case 0x2A: {  // SWL : octets de poids fort vers l'adresse et le mot precedent
@@ -676,7 +814,8 @@ struct Vm {
   bool runFrame(uint32_t mask = 0) {
     input = mask;
     frameDone = false;
-    long budget = 5000000;
+    if (headless) clockMs += 16;
+    long budget = 25000000;
     while (!frameDone && !exited && err.empty() && budget-- > 0) exec();
     if (budget <= 0 && err.empty()) fail("boucle infinie (syscall 3 manquant)", pc);
     if (frameDone) ++frame;

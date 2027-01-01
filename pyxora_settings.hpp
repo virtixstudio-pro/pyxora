@@ -45,6 +45,9 @@ struct Settings {
   bool saveThumbs = true; // miniatures dans les sauvegardes
   int photoScale = 3;     // echelle des captures (1 a 3)
   bool debugInfo = false; // diagnostic a l'ecran
+  bool showGameBar = true; // barre de jeu (menu, pause, sauvegarde, photo)
+  bool autoImport = true;  // import automatique des jeux de Download au demarrage
+  int vmRamMb = 0;        // RAM VM : 0 auto (en-tete), sinon 2048/4096/8192/12288 Mo
 
   // Applique un profil de qualite coherent ; l'utilisateur peut ensuite ajuster.
   void applyQuality(int q) {
@@ -79,6 +82,8 @@ struct Settings {
     internalRes = std::clamp(internalRes, 0, 2);
     engine3d = std::clamp(engine3d, 0, 2);
     photoScale = std::clamp(photoScale, 1, 3);
+    if (vmRamMb != 0 && vmRamMb != 2048 && vmRamMb != 4096 && vmRamMb != 8192 && vmRamMb != 12288)
+      vmRamMb = 0;
     if (fpsLimit != 0 && fpsLimit != 30 && fpsLimit != 60 && fpsLimit != 120 && fpsLimit != 144)
       fpsLimit = 60;
   }
@@ -121,14 +126,15 @@ struct Settings {
                   "SPEED %d\nSCAN %d\nSMOOTH %d\nSHOWPAD %d\n"
                   "QUALITY %d\nFPSLIMIT %d\nVSYNC %d\nRES %d\nTEXTURES %d\nSHADOWS %d\n"
                   "EFFECTS %d\nLOD %.1f\nDYNRES %d\nENGINE3D %d\nAUTOSAVE %d\nSAVETHUMBS %d\n"
-                  "PHOTOSCALE %d\nDEBUG %d\n",
+                  "PHOTOSCALE %d\nDEBUG %d\nGAMEBAR %d\nAUTOIMPORT %d\nVMRAM %d\n",
                   double(s.master), double(s.music), double(s.sfx), double(s.ambience),
                   s.mute ? 1 : 0, s.audioDevice, s.showFps ? 1 : 0, double(s.padScale),
                   s.padLeft ? 1 : 0, double(s.sensitivity), s.invertY ? 1 : 0, s.speed,
                   s.scanlines ? 1 : 0, s.smooth ? 1 : 0, s.showPad ? 1 : 0,
                   s.quality, s.fpsLimit, s.vsync ? 1 : 0, s.internalRes, s.textures ? 1 : 0,
                   s.shadows ? 1 : 0, s.effects ? 1 : 0, double(s.lod), s.dynamicRes ? 1 : 0,
-                  s.engine3d, s.autoSave ? 1 : 0, s.saveThumbs ? 1 : 0, s.photoScale, s.debugInfo ? 1 : 0);
+                  s.engine3d, s.autoSave ? 1 : 0, s.saveThumbs ? 1 : 0, s.photoScale, s.debugInfo ? 1 : 0,
+                  s.showGameBar ? 1 : 0, s.autoImport ? 1 : 0, s.vmRamMb);
     return std::string(buf);
   }
 
@@ -175,6 +181,9 @@ struct Settings {
       else if (key == "SAVETHUMBS") { if (ls >> iv) { s.saveThumbs = iv != 0; any = true; } }
       else if (key == "PHOTOSCALE") { if (ls >> iv) { s.photoScale = iv; any = true; } }
       else if (key == "DEBUG") { if (ls >> iv) { s.debugInfo = iv != 0; any = true; } }
+      else if (key == "GAMEBAR") { if (ls >> iv) { s.showGameBar = iv != 0; any = true; } }
+      else if (key == "AUTOIMPORT") { if (ls >> iv) { s.autoImport = iv != 0; any = true; } }
+      else if (key == "VMRAM") { if (ls >> iv) { s.vmRamMb = iv; any = true; } }
       else if (key == "SENSITIVITY") { if (ls >> fv) { s.sensitivity = fv; any = true; } }
     }
     if (!any) return false;

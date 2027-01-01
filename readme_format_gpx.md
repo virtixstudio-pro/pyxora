@@ -7,14 +7,14 @@ Tous les entiers sont en petit-boutiste (little-endian) sauf mention contraire.
 
 Un jeu GPXG est un programme MIPS32 little-endian execute par la VM de
 `pyxora_gpx.hpp` (ecran 320x180, 60 images par seconde, budget de
-5 000 000 d'instructions par image).
+25 000 000 d'instructions par image).
 
 ### En-tete (14 octets)
 
 | Offset | Taille | Contenu |
 |---|---|---|
 | 0x00 | 4 | signature ASCII `GPXG` (`47 50 58 47`) |
-| 0x04 | 2 | version : `1` ou `2` |
+| 0x04 | 2 | version : `1`, `2` ou `3` |
 | 0x06 | 4 | adresse d'entree (`u32`, en general `0x1000`) |
 | 0x0A | 4 | taille du code en octets (`u32`, multiple de 4) |
 | 0x0E | N | code machine MIPS32 |
@@ -48,8 +48,14 @@ a 512x512 ; titre et auteur a 4096 octets.
 | 0x22 | 2 | format du logo (`0` = RVBA 8888) |
 | 0x24 | 4 | reserve (0) |
 
-`tools/gpxcc` garde v2 par defaut ; `--v3` ou une option `--title`, `--author`,
-`--logo`, `--res LxH`, `--width`, `--height`, `--ram` produit un GPXG v3.
+`tools/gpxcc` garde v2 pour les petits programmes ; `--v3` ou une option
+`--title`, `--author`, `--logo`, `--res LxH`, `--width`, `--height`, `--ram`
+produit un GPXG v3. Si le code, les donnees et la BSS depassent 1 Mio (ou si
+`--ram` est demande), `gpxcc` passe automatiquement en v3 avec la RAM calculee
+(1 a 12288 Mio, marge de pile comprise ; code limite a 32 Mo). La VM reserve la
+RAM demandee par mmap paresseux (`MAP_NORESERVE`) jusqu'a 12 Go, mais l'adressage
+invite MIPS32 reste plafonne a `0xFFF00000` (~4 Go) et l'hote peut plafonner la
+valeur selon la RAM de l'appareil (reglage `VMRAM`, `maxAllowedRamMb`).
 `gpx/library.hpp` expose titre, auteur, dimensions, RAM et logo pour le
 selecteur de jeux ; `pyxora_gpx.hpp` charge et execute les trois versions.
 
@@ -71,9 +77,11 @@ le resultat eventuel revient dans `r2`.
 | 12 | triangle plein : `r4` = adresse de 6 `int32` (x0 y0 x1 y1 x2 y2) |
 | 13 | sprite : `r4` adresse, `r5` x, `r6` y, `r7` options |
 | 14 | cercle plein : `r4` centre x, `r5` centre y, `r6` rayon (512 max) |
-| 20 | charge la sauvegarde : `r4` adresse, `r5` taille (4096 max) -> `r2` octets lus (0 si aucune) |
-| 21 | ecrit la sauvegarde : `r4` adresse, `r5` taille (4096 max) -> `r2` = 1 si ecrite |
-| 30 | son : `r4` frequence en Hz (40 a 4000), `r5` duree en ms (10 a 2000), `r6` volume (0 a 100) ; suit les reglages de volume et le mode muet |
+| 20 | charge la sauvegarde : `r4` adresse, `r5` taille (65536 max) -> `r2` octets lus (0 si aucune) |
+| 21 | ecrit la sauvegarde : `r4` adresse, `r5` taille (65536 max) -> `r2` = 1 si ecrite |
+| 30 | son : `r4` frequence en Hz (40 a 4000), `r5` duree en ms (10 a 2000), `r6` volume (0 a 100) ; suit les reglages de volume et le mode muet, jusqu'a 32 sons par image |
+| 31 | voix : `r4` identifiant de banque (0 a 31) ; GPX Game joue `voices/vNN.wav` de ses assets (32 banques, jusqu'a 16 voix par image) |
+| 32 | horloge : renvoie en `r2` le temps de l'hote en millisecondes (`gpx_time_ms`) |
 
 GPU virtuel : les syscalls 11 a 14 sont executes en natif par l'emulateur et ne
 consomment pas le budget d'instructions. Format d'un sprite : `u16` largeur,
@@ -178,9 +186,12 @@ Outils :
 - `python3 tools/gpxv_tool.py info fichier.gpxv`
 - `tools/gpxv_capture.cpp` capture un jeu `.gpxg` vers `.gpxv`
 
-`gpxv_demo.hpp` embarque la mini-video de demonstration du bouton `VIDEO DEMO`.
-GPX Game detecte `GPXV` a la place de `GPXG` dans le chargeur et affiche la
-video en boucle ; le pad est masque et les reglages de lissage s'appliquent.
+`gpxv_demo.hpp` embarque la mini-video de demonstration affichee en haut a droite
+de l'accueil de GPX Game : c'est une capture de `builds/ruine_perf.gpxg` (jeu
+VILLE EN RUINE, test de performance) produite par `tools/gpxv_capture`. GPX Game detecte `GPXV` a la place de `GPXG` dans le
+chargeur et affiche la video en boucle ; le pad est masque et les reglages de
+lissage s'appliquent. La video est lue depuis la memoire (aucun fichier externe
+requis).
 
 ## 4. Niveau 3D `.gpx25`
 
@@ -238,8 +249,10 @@ Prerequis : `clang` capable de cibler MIPS32, `ld.lld`, `llvm-objcopy`.
 - Linker script `tools/gpx.ld` : `.text`/`.rodata`/`.data` a `0x1000`,
   `.bss` non charge a `0x70000`.
 - `tools/gpxcc` verifie chaque instruction produite par rapport a la liste
-  supportee par la VM (y compris `SWL`/`SWR` et `TEQ`) puis ecrit l'en-tete
-  GPXG version 2, ou version 3 avec les options de metadonnees.
+  supportee par la VM (y compris `SWL`/`SWR`/`LWL`/`LWR` et `TEQ`) puis ecrit
+  l'en-tete GPXG version 2, ou version 3 avec les options de metadonnees.
+- `--ram N` demande N Mio (1 a 12288) ; sans option, la RAM est calculee
+  automatiquement (code + donnees + BSS + marge de pile).
 - `--pack` produit aussi `<sortie>.xv` et `<sortie>.zip` (deflate).
 - `-I dossier` ajoute un dossier d'inclusion ; `--keep` conserve les fichiers
   temporaires (ELF, binaire).
@@ -248,7 +261,7 @@ Prerequis : `clang` capable de cibler MIPS32, `ld.lld`, `llvm-objcopy`.
 `gpx_frame`, `gpx_input`, `gpx_cls`, `gpx_quit`, `gpx_print`), un rectangle
 colore `gpx_box`, l'ecran `gpx_clear`, le texte bitmap `gpx_text`/`gpx_num`/
 `gpx_text_center`, une barre `gpx_bar` sans division, un generateur `gpx_rand`
-et la lecture unifiee du pad `GpxPad` (`gpx_read_pad`). La police bitmap 5x7
+la lecture unifiee du pad `GpxPad` (`gpx_read_pad`) et l'horloge `gpx_time_ms()`. La police bitmap 5x7
 est dans `tools/gpx_font.h` (genere par `tools/gen_font.py`) et couvre les
 majuscules, chiffres et ponctuation.
 

@@ -82,7 +82,28 @@ static inline void gpx_circle(int cx, int cy, int rad) {
   asm volatile("syscall" : "+r"(v0) : "r"(a0), "r"(a1), "r"(a2)
                : "$8","$9","$10","$11","$12","$13","$14","$15","$24","$25","memory");
 }
-// Sauvegarde du jeu (4096 octets max, un fichier par jeu).
+// Son : tonalite synthetisee (syscall 30).
+static inline void gpx_sound(int hz, int ms, int vol) {
+  register int v0 asm("$2") = 30;
+  register int a0 asm("$4") = hz, a1 asm("$5") = ms, a2 asm("$6") = vol;
+  asm volatile("syscall" : "+r"(v0) : "r"(a0), "r"(a1), "r"(a2)
+               : "$8","$9","$10","$11","$12","$13","$14","$15","$24","$25","memory");
+}
+// Horloge hote en millisecondes (syscall 32) : utile pour mesurer les FPS.
+static inline u32 gpx_time_ms(void) {
+  register int v0 asm("$2") = 32;
+  asm volatile("syscall" : "+r"(v0)
+               :: "$8","$9","$10","$11","$12","$13","$14","$15","$24","$25","memory");
+  return (u32)v0;
+}
+// Voix : demande a l'hote de jouer la voix id (banque vocale), syscall 31.
+static inline void gpx_voice(int id) {
+  register int v0 asm("$2") = 31;
+  register int a0 asm("$4") = id;
+  asm volatile("syscall" : "+r"(v0) : "r"(a0)
+               : "$8","$9","$10","$11","$12","$13","$14","$15","$24","$25","memory");
+}
+// Sauvegarde du jeu (65536 octets max, un fichier par jeu).
 // gpx_save_load : renvoie le nombre d'octets lus (0 = pas de sauvegarde).
 static inline int gpx_save_load(void* dst, int n) {
   register int v0 asm("$2") = 20;

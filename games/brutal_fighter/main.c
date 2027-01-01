@@ -17,6 +17,7 @@
 #define ST_SELECT 3
 #define ST_MATCH 4
 #define ST_END 5
+#define ST_CINE 6
 
 struct Fighter {
   int x, z, hp, sp;
@@ -60,12 +61,14 @@ static struct Save sv;
 static u32 rng = 0x51A7C3F1u;
 static int tick, state = ST_TITLE;
 static int menuSel, selected, oppIdx;
+static int levelSel, cineT;
 static int roundNum, roundsP, roundsO, roundT;
 static int phase, phaseT, roundWinner, introLen, matchWinner, matchEndT;
 static int specialT, specialOwner, shake, flashScreen, subT;
 static const char* sub1;
 static const char* sub2;
 static int prevA, prevB, prevZ, prevL, prevR, prevU, prevD;
+static const char* LEVELS[3] = {"FACILE", "NORMAL", "EXPERT"};
 static int crowdX[72], crowdY[72], crowdR[72], crowdG[72], crowdB[72], crowdP[72];
 static struct Sfx sfxq[20];
 static int sfxN;
@@ -217,6 +220,18 @@ static void draw_crowd(void) {
          (crowdB[i] * 3) / 4 + 35);
     if (((tick + crowdP[i] * 7) % 131) < 3) {
       disc(x + 3, y, 2, 255, 250, 220);
+    }
+    if (((tick / 8) + i) % 13 < 5) {
+      // Bras leves et cris de la foule.
+      box(x - 1, y - 2, 2, 5, 225, 186, 140);
+      box(x + 5, y - 3, 2, 5, 225, 186, 140);
+    }
+  }
+  for (i = 0; i < 5; i++) {
+    int bx = 12 + ((i * 61 + tick / 18) % 280);
+    int by = 20 + (i % 3) * 9;
+    if (((tick / 40) + i) % 3 == 0) {
+      txt(bx, by, "ALLEZ !", 250, 228, 150, 1);
     }
   }
 }
@@ -592,6 +607,40 @@ static void draw_match_banner(void) {
     txtc(160, 56, "ROUND TERMINE", 248, 225, 165, 2);
   }
 }
+static void draw_cine(void) {
+  int i, t = cineT;
+  shakeX = 0;
+  draw_scene(0);
+  // Lumieres de scene : faisceaux colores et strobes.
+  for (i = 0; i < 4; i++) {
+    int lx = 40 + i * 80;
+    int col = ((tick / 6 + i) & 1) ? 210 : 80;
+    box(lx - 4, 0, 8, 4, col, col / 2 + 60, 70);
+    tri(lx - 1, 4, lx + 1, 4, lx + (i & 1 ? 22 : -22), 128,
+        col, 60, 90);
+  }
+  box(0, 0, W, H, 6, 8, 16);
+  // Deux boxeurs face a face sur le ring.
+  draw_figure(108, 144, 66, selected, 1, 0, 0, 0, 0, 0, 0);
+  draw_figure(212, 144, 66, oppIdx, -1, 0, 0, 0, 0, 0, 0);
+  box(80, 10, 160, 18, 8, 10, 18);
+  box(80, 10, 160, 1, 226, 170, 86);
+  box(80, 27, 160, 1, 226, 170, 86);
+  txtc(160, 14, "VIRTIX STUDIO CODING PRESENTE", 248, 228, 170, 1);
+  txtc(160, 38, "BRUTAL FIGHTER", 250, 225, 160, 3);
+  txtc(160, 62, "CINEMATIQUE D'ENTREE", 200, 206, 220, 1);
+  // Cartouche des noms.
+  box(10, 154, 118, 20, 10, 14, 24);
+  box(10, 154, 118, 1, 226, 170, 86);
+  txtc(69, 160, NAMES[selected], 248, 236, 200, 1);
+  box(192, 154, 118, 20, 10, 14, 24);
+  box(192, 154, 118, 1, 226, 170, 86);
+  txtc(251, 160, NAMES[oppIdx], 248, 236, 200, 1);
+  txtc(160, 160, "VS", 255, 220, 120, 2);
+  txtc(160, 128, "NIVEAU : ", 200, 206, 220, 1);
+  txtc(210, 128, LEVELS[levelSel], 250, 220, 130, 1);
+  if (t > 24 && (tick / 10) & 1) txtc(160, 174, "A : PASSER", 190, 196, 208, 1);
+}
 static void draw_title(void) {
   draw_stage();
   draw_ring_front();
@@ -632,7 +681,7 @@ static void draw_help(void) {
     "3 ROUNDS DE 45 SECONDES",
     "K.O. OU DECISION AUX POINTS",
     "PREMIER A 2 ROUNDS GAGNES",
-    "LE RECORD EST SAUVEGARDE",
+    "SAUVEGARDE AUTOMATIQUE PAR ROUND",
     "A / B : RETOUR"
   };
   int i;
@@ -647,13 +696,15 @@ static void draw_help(void) {
   }
 }
 static void draw_info(void) {
-  static const char* LINES[8] = {
+  static const char* LINES[10] = {
     "GENRE : BOXE ARCADE EN PERSPECTIVE",
     "AUTEUR : VIRTIX STUDIO CODING",
     "FORMAT : GPXG / XV / ZIP",
     "5 COMBATTANTS - 3 ROUNDS",
-    "RING, FOULE, ARBITRE, SPECIALS",
-    "SOUS-TITRES ET ANNONCES SONORES",
+    "3 NIVEAUX : FACILE, NORMAL, EXPERT",
+    "RING, FOULE QUI CRIE, ARBITRE",
+    "LUMMIERES, SPECIALS ET CINEMATIQUE",
+    "VOIX FRANCAISES ET SOUS-TITRES",
     "RECORD ET SERIE SAUVEGARDES",
     "A / B : RETOUR"
   };
@@ -665,8 +716,8 @@ static void draw_info(void) {
   txtc(160, 22, "FICHE DU JEU", 248, 225, 155, 2);
   txtc(160, 45, "BRUTAL FIGHTER", 250, 235, 200, 2);
   for (i = 0; i < 8; i++) {
-    txtc(160, 68 + i * 11, LINES[i], i == 7 ? 240 : 205, i == 7 ? 190 : 212,
-         i == 7 ? 120 : 225, 1);
+    txtc(160, 62 + i * 10, LINES[i], i == 9 ? 240 : 205, i == 9 ? 190 : 212,
+         i == 9 ? 120 : 225, 1);
   }
 }
 static void draw_select(void) {
@@ -697,6 +748,9 @@ static void draw_select(void) {
   gpx_bar(184, 103, 96, 5, POW[selected] - 70, 60, 245, 140, 100, 36, 38, 50);
   txt(126, 114, "DEFENSE", 190, 198, 212, 1);
   gpx_bar(184, 115, 96, 5, DEF[selected] - 70, 60, 130, 230, 140, 36, 38, 50);
+  txt(126, 129, "NIVEAU :", 150, 160, 185, 1);
+  txt(182, 129, LEVELS[levelSel], 240, 200, 120, 1);
+  txt(238, 129, "HAUT/BAS", 130, 140, 160, 1);
   // Pied de panneau.
   if ((tick / 10) & 1) txt(24, 148, "GAUCHE / DROITE", 220, 210, 170, 1);
   txt(24, 158, "A : COMBATTRE   B : RETOUR", 230, 230, 235, 1);
@@ -770,14 +824,22 @@ static void start_match(void) {
   roundNum = 1;
   roundsP = 0;
   roundsO = 0;
-  choose_opponent();
   reset_round();
   introLen = 150;
   phaseT = 0;
   state = ST_MATCH;
   subtitle("MESDAMES ET MESSIEURS,", "BIENVENUE A BRUTAL FIGHTER !", 150);
+  gpx_voice(19);
   sfx_add(880, 130, 72, 0);
   sfx_add(880, 170, 72, 16);
+}
+static void begin_cine(void) {
+  choose_opponent();
+  cineT = 0;
+  state = ST_CINE;
+  gpx_voice(17);
+  sfx_add(520, 120, 62, 0);
+  sfx_add(660, 140, 62, 14);
 }
 static void start_ko(int winner) {
   phase = PH_KO;
@@ -794,18 +856,31 @@ static void start_ko(int winner) {
     pl.guard = 0;
   }
   subtitle("K.O. !", 0, 120);
+  gpx_voice(22);
   sfx_add(95, 320, 85, 0);
   sfx_add(70, 420, 80, 10);
   sfx_add(900, 160, 55, 18);
 }
+static void save_game(void) {
+  sv.magic = MAGIC;
+  if (sv.best < 0) sv.best = 0;
+  if (sv.streak < 0) sv.streak = 0;
+  if (sv.fights < 0) sv.fights = 0;
+  if (sv.kos < 0) sv.kos = 0;
+  gpx_save_write(&sv, (int)sizeof sv);
+}
+
 static void end_match(int winner) {
+  int newRecord = 0;
   state = ST_END;
   matchWinner = winner;
   matchEndT = 0;
   if (winner == 1) {
     sv.streak++;
-    if (sv.streak > sv.best) sv.best = sv.streak;
-    subtitle("BRAVO CHAMPION !", 0, 180);
+    if (sv.streak > sv.best) { sv.best = sv.streak; newRecord = 1; }
+    subtitle("BRAVO CHAMPION !", NAMES[selected], 180);
+    gpx_voice(23);
+    if (newRecord) gpx_voice(26);
     sfx_add(523, 110, 68, 0);
     sfx_add(659, 110, 68, 12);
     sfx_add(784, 130, 70, 24);
@@ -813,6 +888,7 @@ static void end_match(int winner) {
   } else if (winner == 2) {
     sv.streak = 0;
     subtitle("L'ADVERSAIRE REMPORTE LE COMBAT !", 0, 180);
+    gpx_voice(25);
     sfx_add(392, 150, 62, 0);
     sfx_add(330, 160, 62, 15);
     sfx_add(262, 240, 62, 32);
@@ -822,11 +898,7 @@ static void end_match(int winner) {
     sfx_add(330, 180, 60, 0);
     sfx_add(330, 220, 55, 22);
   }
-  sv.magic = MAGIC;
-  if (sv.best < 0) sv.best = 0;
-  if (sv.fights < 1) sv.fights = 1;
-  if (sv.kos < 0) sv.kos = 0;
-  gpx_save_write(&sv, (int)sizeof sv);
+  save_game();
 }
 static void finish_round(void) {
   if (roundWinner == 1) roundsP++;
@@ -837,11 +909,15 @@ static void finish_round(void) {
     else end_match(0);
     return;
   }
+  save_game();  // point de sauvegarde a chaque round
   roundNum++;
   reset_round();
   introLen = 100;
   phaseT = 0;
   subtitle("QUE LE COMBAT COMMENCE !", 0, 100);
+  if (roundNum == 1) gpx_voice(19);
+  else if (roundNum == 2) gpx_voice(20);
+  else gpx_voice(21);
   sfx_add(880, 110, 72, 0);
   sfx_add(880, 150, 72, 14);
 }
@@ -862,6 +938,7 @@ static void trigger_special(int owner) {
     tx = proj_x(op.x, op.z); ty = proj_floor(op.z) - proj_h(op.z) / 2;
     spawn_burst(tx, ty, 14, 255, 225, 120);
     subtitle("ATTAQUE SPECIALE !", SPECIALS[selected], 100);
+    gpx_voice(24);
     sfx_add(440, 80, 70, 0);
     sfx_add(660, 80, 72, 5);
     sfx_add(880, 100, 76, 10);
@@ -878,6 +955,7 @@ static void trigger_special(int owner) {
     tx = proj_x(pl.x, pl.z); ty = proj_floor(pl.z) - proj_h(pl.z) / 2;
     spawn_burst(tx, ty, 14, 255, 120, 100);
     subtitle("ATTAQUE SPECIALE !", SPECIALS[oppIdx], 100);
+    gpx_voice(24);
     sfx_add(330, 80, 68, 0);
     sfx_add(440, 80, 70, 5);
     sfx_add(550, 100, 72, 10);
@@ -1042,7 +1120,8 @@ static void update_opponent(void) {
   adx = iabs(dx); adz = iabs(dz);
   if (op.aiT > 0) op.aiT--;
   if (op.aiT <= 0) {
-    op.aiT = 22 + rnd(34);
+    op.aiT = 22 + rnd(34) - levelSel * 4;
+    if (op.aiT < 12) op.aiT = 12;
     if (adx > 36 || adz > 40) {
       op.aiMX = isign(dx); op.aiMZ = isign(dz);
       if (rnd(100) < 30) op.aiMX = rnd(2) ? 1 : -1;
@@ -1067,7 +1146,7 @@ static void update_opponent(void) {
       trigger_special(2);
       return;
     }
-    if (rnd(100) < 20 + roundNum * 3) {
+    if (rnd(100) < 18 + roundNum * 3 + levelSel * 8) {
       start_opp_attack(rnd(100) < 30 ? 2 : 1);
     }
   }
@@ -1088,6 +1167,8 @@ static void update_match(struct GpxPad* p, int edgeA, int edgeB, int edgeZ) {
       phase = PH_FIGHT;
       phaseT = 0;
       roundT = 45 * 60;
+      gpx_voice(18);
+      sfx_add(990, 110, 70, 0);
     }
     return;
   }
@@ -1108,6 +1189,12 @@ static void update_match(struct GpxPad* p, int edgeA, int edgeB, int edgeZ) {
       }
       sfx_add(600, 170, 68, 0);
       return;
+    }
+    if (roundT % 360 == 0) {
+      subtitle("LA FOULE CRIE !", "ALLEZ ! ALLEZ !", 55);
+      sfx_add(300, 75, 34, 0);
+      sfx_add(380, 75, 30, 7);
+      sfx_add(250, 90, 30, 14);
     }
     update_player(p, edgeA, edgeB, edgeZ);
     if (phase != PH_FIGHT || specialT > 0) return;
@@ -1182,14 +1269,24 @@ void _start(void) {
     } else if (state == ST_SELECT) {
       if (edgeL) { selected = (selected + 4) % 5; sfx_add(720, 24, 38, 0); }
       if (edgeR) { selected = (selected + 1) % 5; sfx_add(720, 24, 38, 0); }
+      if (edgeU) { levelSel = (levelSel + 2) % 3; sfx_add(760, 24, 38, 0); }
+      if (edgeD) { levelSel = (levelSel + 1) % 3; sfx_add(760, 24, 38, 0); }
       if (edgeA) {
         sfx_add(950, 60, 58, 0);
-        start_match();
+        begin_cine();
       } else if (edgeB) {
         state = ST_TITLE;
         sfx_add(520, 35, 42, 0);
       }
       if (state == ST_SELECT) draw_select();
+      else if (state == ST_CINE) draw_cine();
+    } else if (state == ST_CINE) {
+      cineT++;
+      if ((edgeA && cineT > 24) || cineT > 190) {
+        sfx_add(900, 50, 55, 0);
+        start_match();
+      }
+      if (state == ST_CINE) draw_cine();
       else {
         draw_scene(1);
         draw_hud();
@@ -1219,7 +1316,7 @@ void _start(void) {
       matchEndT++;
       if (edgeA) {
         sfx_add(900, 55, 52, 0);
-        start_match();
+        begin_cine();
       } else if (edgeB) {
         state = ST_TITLE;
         menuSel = 0;
@@ -1227,6 +1324,7 @@ void _start(void) {
         sfx_add(520, 35, 42, 0);
       }
       if (state == ST_END) draw_end();
+      else if (state == ST_CINE) draw_cine();
       else {
         draw_scene(1);
         draw_hud();

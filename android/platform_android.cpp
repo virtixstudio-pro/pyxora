@@ -194,6 +194,7 @@ class AndroidPlatform : public Platform {
       d.currentMa = v[3];
       if (v[4] > 0.5f && v[4] < 30.f) d.voltageV = v[4];
       if (v[5] > 0.f && v[5] < 200.f) d.powerW = v[5];
+      if (v[6] > 128.f && v[6] < 262144.f) d.totalRamMb = v[6];
       d.batteryOk = d.batteryPct >= 0.f || d.batteryTempC > -40.f || d.currentMa != 0.f;
       d.thermalOk = s.thermalOk;
       if (d.cpuTempC < -40.f) d.cpuTempC = s.cpuTempC;
@@ -203,6 +204,7 @@ class AndroidPlatform : public Platform {
       if (d.currentMa == 0.f) d.currentMa = s.currentMa;
       if (d.voltageV < 0.f) d.voltageV = s.voltageV;
       if (d.powerW < 0.f) d.powerW = s.powerW;
+      if (d.totalRamMb < 0.f) d.totalRamMb = s.totalRamMb;
       g_env->ReleaseFloatArrayElements(static_cast<jfloatArray>(arr), v, JNI_ABORT);
       s = d;
     }
